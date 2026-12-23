@@ -1,0 +1,14 @@
+# SwiftPM / macOS build artifacts
+.build/
+.swiftpm/
+Build/
+*.xcodeproj
+*.xcworkspace
+
+# macOS Finder metadata
+.DS_Store
+._*
+
+# Large intermediate raw exports & temporary upload staging
+FlowRawVideos/
+VideoUploadRefs/UploadToFlow_v2/
