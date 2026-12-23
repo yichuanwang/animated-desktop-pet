@@ -9,15 +9,45 @@ BUILD_DIR="$PROJECT_DIR/Build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 ICON_SRC="$PROJECT_DIR/Sources/ZhumiPet/Resources/Sprites/default/idle.png"
 
+UNIVERSAL=0
+VERSION="1.0.0"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --universal)
+      UNIVERSAL=1
+      shift
+      ;;
+    --version)
+      VERSION="$2"
+      shift 2
+      ;;
+    *)
+      echo "Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
 cd "$PROJECT_DIR"
 
-echo "==> Building $APP_NAME (release)..."
-swift build -c release
-
-BIN_PATH="$PROJECT_DIR/.build/release/$APP_NAME"
-if [[ ! -f "$BIN_PATH" ]]; then
-  echo "ERROR: Binary not found at $BIN_PATH" >&2
-  exit 1
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  echo "==> Building $APP_NAME $VERSION (universal: arm64 + x86_64)..."
+  swift build -c release --triple arm64-apple-macosx
+  swift build -c release --triple x86_64-apple-macosx
+  ARM_BIN="$PROJECT_DIR/.build/arm64-apple-macosx/release/$APP_NAME"
+  X86_BIN="$PROJECT_DIR/.build/x86_64-apple-macosx/release/$APP_NAME"
+  if [[ ! -f "$ARM_BIN" || ! -f "$X86_BIN" ]]; then
+    echo "ERROR: Universal slice binary missing ($ARM_BIN / $X86_BIN)" >&2
+    exit 1
+  fi
+else
+  echo "==> Building $APP_NAME $VERSION (release)..."
+  swift build -c release
+  BIN_PATH="$PROJECT_DIR/.build/release/$APP_NAME"
+  if [[ ! -f "$BIN_PATH" ]]; then
+    echo "ERROR: Binary not found at $BIN_PATH" >&2
+    exit 1
+  fi
 fi
 
 echo "==> Assembling $APP_BUNDLE..."
@@ -25,7 +55,11 @@ rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
 mkdir -p "$APP_BUNDLE/Contents/Resources/Sprites"
 
-cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+if [[ "$UNIVERSAL" -eq 1 ]]; then
+  lipo -create "$ARM_BIN" "$X86_BIN" -output "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+else
+  cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
+fi
 rm -rf "$APP_BUNDLE/Contents/Resources/Sprites" "$APP_BUNDLE/Contents/Resources/Clips" "$APP_BUNDLE/Contents/Resources/Sounds"
 cp -R "$PROJECT_DIR/Sources/ZhumiPet/Resources/Sprites" "$APP_BUNDLE/Contents/Resources/Sprites"
 if [[ -d "$PROJECT_DIR/Sources/ZhumiPet/Resources/Clips" ]]; then
@@ -114,7 +148,7 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>$VERSION</string>
     <key>CFBundleVersion</key>
     <string>1</string>
     <key>LSMinimumSystemVersion</key>
@@ -127,7 +161,8 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<EOF
 </plist>
 EOF
 
-# Ad-hoc sign so macOS launches smoothly
+# Clear Finder metadata and ad-hoc sign so macOS launches smoothly
+xattr -cr "$APP_BUNDLE" >/dev/null 2>&1 || true
 codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
 
 echo "==> Done! App bundle created at: $APP_BUNDLE"

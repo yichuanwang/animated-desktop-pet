@@ -17,16 +17,28 @@ A native macOS floating desktop pet built with Swift, AppKit, AVFoundation, and 
   - Default shortcut **`⌥⌘Z`** with a native floating shortcut recorder panel to customize, reset, or clear the hotkey.
   - Smooth fade-out and full timer/video pause when hidden (~0% CPU/GPU usage).
 
+## Download (Pre-built macOS App)
+
+Pre-built **Universal macOS (`Apple Silicon + Intel`)** packages (`.dmg` and `.zip`) are available on the [GitHub Releases](https://github.com/yichuanwang/animated-desktop-pet/releases) page:
+
+1. Download `ZhumiPet-vX.Y.Z-macOS-universal.dmg` (drag `ZhumiPet.app` into **Applications**) or `ZhumiPet-vX.Y.Z-macOS-universal.zip`.
+2. **First launch on a new Mac**: Because the app uses ad-hoc signing (without paid Apple notarization), right-click `ZhumiPet.app` → **Open** (or allow it in **System Settings → Privacy & Security → Open Anyway**).
+3. Press **`⌥⌘Z`** anytime to show/hide Zhumi, or click the cat icon in the menu bar to customize the shortcut.
+
 ## Requirements
 
-- macOS 14.0+ (Apple Silicon recommended)
-- Swift 5.9+ / Xcode Command Line Tools (`swift build`)
+- macOS 14.0+ (Universal: Apple Silicon & Intel)
+- Swift 5.9+ / Xcode Command Line Tools (`swift build`, only needed when building from source)
 
-## Build & Run
+## Build from Source
 
 ```bash
+# Fast local build (current host arch)
 ./Scripts/build_app.sh
 open Build/ZhumiPet.app
+
+# Universal release packaging (.dmg + .zip + SHA256SUMS.txt)
+./Scripts/package_release.sh 1.0.0
 ```
 
 ## Project Layout
