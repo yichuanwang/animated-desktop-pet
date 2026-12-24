@@ -38,7 +38,7 @@ let startSec = Double(args[3]) ?? 0.0
 let reqDur = Double(args[4]) ?? 8.0
 let targetDur = max(0.4, Double(args[5]) ?? 3.0)
 let mode = args[6]
-let looping = (mode == "loop" || mode == "calm-loop")
+let looping = (mode == "loop" || mode == "calm-loop" || mode == "natural-loop")
 let embedRootMotion = args.contains("--root-motion")
 let stabilizeTorso = args.contains("--stabilize-torso")
 let padFullWidth = args.contains("--pad-full-width")
@@ -361,7 +361,7 @@ for i in 0..<rawLegMads.count {
     legN.sort(); fullN.sort()
     let legMed = legN.isEmpty ? rawLegMads[i] : legN[legN.count / 2]
     let fullMed = fullN.isEmpty ? rawFullMads[i] : fullN[fullN.count / 2]
-    let minDropMad = (mode == "calm-loop") ? 3.5 : 0.8
+    let minDropMad = (mode == "calm-loop" || mode == "natural-loop") ? 3.0 : 0.8
     let legR = legMed > minDropMad ? rawLegMads[i] / legMed : 1.0
     let fullR = fullMed > minDropMad ? rawFullMads[i] / fullMed : 1.0
     let peakR = max(legR, fullR)
@@ -427,7 +427,7 @@ while i < rawPBs.count {
             vals.sort()
             return vals.isEmpty ? rawFullMads[i] : vals[vals.count / 2]
         }()
-        let isSevereGlitch = (mode != "calm-loop" && fullMedAtI > 0.8 && rawFullMads[i] / fullMedAtI >= 2.25 && i + 2 < rawPBs.count)
+        let isSevereGlitch = (mode != "calm-loop" && mode != "natural-loop" && fullMedAtI > 0.8 && rawFullMads[i] / fullMedAtI >= 2.25 && i + 2 < rawPBs.count)
         if isSevereGlitch {
             let bridgePhases: [Float] = [0.25, 0.50, 0.75]
             let mids = synthesizeANE(from: rawPBs[i], to: rawPBs[i + 2], phases: bridgePhases, seqIndex: i)
@@ -683,7 +683,7 @@ func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
                 for nx in x0...x1 {
                     let np = (nrow + nx) * 4
                     let na = Int(orig[np + 3])
-                    guard na >= 242 else { continue }
+                    guard (nx != x || ny != y) && na >= 242 else { continue }
                     let dx = nx - x
                     let wgt = 1.0 / Double(dx * dx + dy * dy)
                     let naf = Double(na) / 255.0
@@ -1216,6 +1216,11 @@ let videoSettings: [String: Any] = [
     AVVideoCodecKey: AVVideoCodecType.hevcWithAlpha,
     AVVideoWidthKey: outW,
     AVVideoHeightKey: outH,
+    AVVideoColorPropertiesKey: [
+        AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
+        AVVideoTransferFunctionKey: AVVideoTransferFunction_IEC_sRGB,
+        AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2
+    ],
     AVVideoCompressionPropertiesKey: [
         AVVideoAverageBitRateKey: 4_000_000,
         kVTCompressionPropertyKey_TargetQualityForAlpha: 0.90
@@ -1244,6 +1249,9 @@ for (idx, cg) in cutouts.enumerated() {
     guard let pool = adaptor.pixelBufferPool else { break }
     CVPixelBufferPoolCreatePixelBuffer(nil, pool, &pbOpt)
     guard let pb = pbOpt else { continue }
+    CVBufferSetAttachment(pb, kCVImageBufferColorPrimariesKey, kCVImageBufferColorPrimaries_ITU_R_709_2, .shouldPropagate)
+    CVBufferSetAttachment(pb, kCVImageBufferTransferFunctionKey, kCVImageBufferTransferFunction_sRGB, .shouldPropagate)
+    CVBufferSetAttachment(pb, kCVImageBufferYCbCrMatrixKey, kCVImageBufferYCbCrMatrix_ITU_R_709_2, .shouldPropagate)
     CVPixelBufferLockBaseAddress(pb, [])
     if let base = CVPixelBufferGetBaseAddress(pb),
        let ctx = CGContext(

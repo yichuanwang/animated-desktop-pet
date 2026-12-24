@@ -7,10 +7,10 @@ APP_NAME="ZhumiPet"
 DISPLAY_NAME="猪咪"
 BUILD_DIR="$PROJECT_DIR/Build"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
-ICON_SRC="$PROJECT_DIR/Sources/ZhumiPet/Resources/Sprites/default/idle.png"
+ICON_SRC="$PROJECT_DIR/Sources/ZhumiPet/Resources/Pets/zhumi/Sprites/idle.png"
 
 UNIVERSAL=0
-VERSION="1.2.0"
+VERSION="1.3.0"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --universal)
@@ -53,21 +53,15 @@ fi
 echo "==> Assembling $APP_BUNDLE..."
 rm -rf "$APP_BUNDLE"
 mkdir -p "$APP_BUNDLE/Contents/MacOS"
-mkdir -p "$APP_BUNDLE/Contents/Resources/Sprites"
+mkdir -p "$APP_BUNDLE/Contents/Resources"
 
 if [[ "$UNIVERSAL" -eq 1 ]]; then
   lipo -create "$ARM_BIN" "$X86_BIN" -output "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 else
   cp "$BIN_PATH" "$APP_BUNDLE/Contents/MacOS/$APP_NAME"
 fi
-rm -rf "$APP_BUNDLE/Contents/Resources/Sprites" "$APP_BUNDLE/Contents/Resources/Clips" "$APP_BUNDLE/Contents/Resources/Sounds"
-cp -R "$PROJECT_DIR/Sources/ZhumiPet/Resources/Sprites" "$APP_BUNDLE/Contents/Resources/Sprites"
-if [[ -d "$PROJECT_DIR/Sources/ZhumiPet/Resources/Clips" ]]; then
-  cp -R "$PROJECT_DIR/Sources/ZhumiPet/Resources/Clips" "$APP_BUNDLE/Contents/Resources/Clips"
-fi
-if [[ -d "$PROJECT_DIR/Sources/ZhumiPet/Resources/Sounds" ]]; then
-  cp -R "$PROJECT_DIR/Sources/ZhumiPet/Resources/Sounds" "$APP_BUNDLE/Contents/Resources/Sounds"
-fi
+rm -rf "$APP_BUNDLE/Contents/Resources/Pets" "$APP_BUNDLE/Contents/Resources/Sprites" "$APP_BUNDLE/Contents/Resources/Clips" "$APP_BUNDLE/Contents/Resources/Sounds"
+cp -R "$PROJECT_DIR/Sources/ZhumiPet/Resources/Pets" "$APP_BUNDLE/Contents/Resources/Pets"
 
 # Generate cute rounded-card AppIcon.icns from Zhumi's idle sprite
 ICONSET_DIR="$BUILD_DIR/AppIcon.iconset"

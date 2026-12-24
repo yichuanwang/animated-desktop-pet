@@ -13,6 +13,8 @@ enum ClipSlot: String, CaseIterable {
     case perch
     case drag
     case fall
+    case jumpUp = "jump_up"
+    case jumpDown = "jump_down"
     case wallClimb = "wall_climb"
     case land
     case landSoft = "land_soft"
@@ -65,8 +67,8 @@ struct RootMotionCurve {
     }
 }
 
-/// Convention-over-configuration transparent video clip store.
-/// Automatically discovers ALL `*.mov` clips in bundle and user folders:
+/// Convention-over-configuration transparent video clip store backed by `PetPackStore`.
+/// Automatically discovers ALL `*.mov` clips for every Pet Pack:
 /// - Built-in & future mode clips: `<modeName>.mov` (e.g. `idle.mov`, `stretch.mov`, `eat.mov`)
 /// - Optional transition bridge clips: `<from>_to_<to>.mov` (e.g. `idle_to_walk.mov`, `idle_to_sleep.mov`)
 final class ClipStore {
@@ -77,19 +79,8 @@ final class ClipStore {
     private var hitMasks: [String: AlphaHitMask] = [:]
     private var motionCurves: [String: RootMotionCurve] = [:]
 
-    let userClipsDirectory: URL
-
     private init() {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first!
-        self.userClipsDirectory = appSupport.appendingPathComponent("ZhumiPet/Clips", isDirectory: true)
-        ensureUserDirectoriesExist()
         reload()
-    }
-
-    func ensureUserDirectoriesExist() {
-        let fm = FileManager.default
-        try? fm.createDirectory(at: userClipsDirectory.appendingPathComponent("default"), withIntermediateDirectories: true)
-        try? fm.createDirectory(at: userClipsDirectory.appendingPathComponent("pigHat"), withIntermediateDirectories: true)
     }
 
     func reload() {
@@ -99,52 +90,31 @@ final class ClipStore {
         motionCurves.removeAll()
 
         let fm = FileManager.default
-        let bundleRoots: [URL] = [
-            Bundle.main.resourceURL?.appendingPathComponent("Clips"),
-            Bundle.module.resourceURL?.appendingPathComponent("Resources/Clips"),
-            Bundle.module.resourceURL?.appendingPathComponent("Clips")
-        ].compactMap { $0 }.filter { fm.fileExists(atPath: $0.path) }
-
-        for skin in PetSkin.allCases {
-            // Ordered from highest priority (user overrides) to lowest (app bundle defaults)
-            var searchDirs: [URL] = [
-                userClipsDirectory.appendingPathComponent(skin.rawValue)
-            ]
-            if skin == .default {
-                searchDirs.append(userClipsDirectory)
-            }
-            for root in bundleRoots {
-                searchDirs.append(root.appendingPathComponent(skin.rawValue))
-                if skin == .default {
-                    searchDirs.append(root)
-                }
-            }
-
-            for dir in searchDirs {
-                guard let entries = try? fm.contentsOfDirectory(
+        for pack in PetPackStore.shared.packs {
+            let dir = pack.clipsDir
+            guard fm.fileExists(atPath: dir.path),
+                  let entries = try? fm.contentsOfDirectory(
                     at: dir,
                     includingPropertiesForKeys: [.isRegularFileKey],
                     options: [.skipsHiddenFiles]
-                ) else { continue }
+                  ) else { continue }
 
-                for fileURL in entries where fileURL.pathExtension.lowercased() == "mov" {
-                    let clipName = fileURL.deletingPathExtension().lastPathComponent
-                    let key = cacheKey(name: clipName, skin: skin)
-                    // Keep highest-priority match (user override wins over bundle)
-                    guard clipURLs[key] == nil else { continue }
+            for fileURL in entries where fileURL.pathExtension.lowercased() == "mov" {
+                let clipName = fileURL.deletingPathExtension().lastPathComponent
+                let key = cacheKey(name: clipName, packID: pack.id)
+                guard clipURLs[key] == nil else { continue }
 
-                    clipURLs[key] = fileURL
-                    let asset = AVURLAsset(url: fileURL)
-                    let dur = CMTimeGetSeconds(asset.duration)
-                    if dur.isFinite && dur > 0.05 {
-                        clipDurations[key] = dur
-                    }
-                    if let curve = extractRootMotionCurve(from: asset) {
-                        motionCurves[key] = curve
-                    }
-                    if let mask = extractSampleMask(from: fileURL) {
-                        hitMasks[key] = mask
-                    }
+                clipURLs[key] = fileURL
+                let asset = AVURLAsset(url: fileURL)
+                let dur = CMTimeGetSeconds(asset.duration)
+                if dur.isFinite && dur > 0.05 {
+                    clipDurations[key] = dur
+                }
+                if let curve = extractRootMotionCurve(from: asset) {
+                    motionCurves[key] = curve
+                }
+                if let mask = extractSampleMask(from: fileURL) {
+                    hitMasks[key] = mask
                 }
             }
         }
@@ -153,52 +123,52 @@ final class ClipStore {
 
     // MARK: - Typed Slot API
 
-    func url(for slot: ClipSlot, skin: PetSkin) -> URL? {
-        url(named: slot.rawValue, skin: skin)
+    func url(for slot: ClipSlot, packID: String) -> URL? {
+        url(named: slot.rawValue, packID: packID)
     }
 
-    func duration(for slot: ClipSlot, skin: PetSkin) -> TimeInterval? {
-        duration(named: slot.rawValue, skin: skin)
+    func duration(for slot: ClipSlot, packID: String) -> TimeInterval? {
+        duration(named: slot.rawValue, packID: packID)
     }
 
     // MARK: - Extensible String-Keyed & Bridge Transition API
 
-    func url(named name: String, skin: PetSkin) -> URL? {
-        clipURLs[cacheKey(name: name, skin: skin)]
+    func url(named name: String, packID: String) -> URL? {
+        clipURLs[cacheKey(name: name, packID: packID)]
     }
 
-    func duration(named name: String, skin: PetSkin) -> TimeInterval? {
-        clipDurations[cacheKey(name: name, skin: skin)]
+    func duration(named name: String, packID: String) -> TimeInterval? {
+        clipDurations[cacheKey(name: name, packID: packID)]
     }
 
     /// Discovers optional bridge clips named `<from>_to_<to>.mov` without hardcoding transition enums!
-    func transitionClipName(from: String, to: String, skin: PetSkin) -> String? {
+    func transitionClipName(from: String, to: String, packID: String) -> String? {
         guard from != to else { return nil }
         let candidate = "\(from)_to_\(to)"
-        return url(named: candidate, skin: skin) != nil ? candidate : nil
+        return url(named: candidate, packID: packID) != nil ? candidate : nil
     }
 
-    func rootMotionCurve(named name: String, skin: PetSkin) -> RootMotionCurve? {
-        motionCurves[cacheKey(name: name, skin: skin)]
+    func rootMotionCurve(named name: String, packID: String) -> RootMotionCurve? {
+        motionCurves[cacheKey(name: name, packID: packID)]
     }
 
     /// Returns instantaneous horizontal ground speed (`pt/s`) scaled to `windowHeight`,
     /// or `nil` if the clip has no embedded Root-Motion curve.
     func rootMotionSpeed(
         named name: String,
-        skin: PetSkin,
+        packID: String,
         atTime time: TimeInterval,
         duration: TimeInterval,
         looping: Bool,
         windowHeight: CGFloat
     ) -> CGFloat? {
-        guard duration > 0.05, let curve = motionCurves[cacheKey(name: name, skin: skin)] else { return nil }
+        guard duration > 0.05, let curve = motionCurves[cacheKey(name: name, packID: packID)] else { return nil }
         let vNorm = curve.speed(atProgress: time / duration, looping: looping)
         return vNorm * windowHeight
     }
 
-    func hitTest(clipName: String, skin: PetSkin, normalizedX: CGFloat, normalizedYFromBottom: CGFloat, flippedX: Bool) -> Bool {
-        let key = cacheKey(name: clipName, skin: skin)
+    func hitTest(clipName: String, packID: String, normalizedX: CGFloat, normalizedYFromBottom: CGFloat, flippedX: Bool) -> Bool {
+        let key = cacheKey(name: clipName, packID: packID)
         let nx = flippedX ? (1.0 - normalizedX) : normalizedX
         guard let mask = hitMasks[key] else {
             let dx = nx - 0.5
@@ -217,8 +187,8 @@ final class ClipStore {
         return false
     }
 
-    private func cacheKey(name: String, skin: PetSkin) -> String {
-        "\(skin.rawValue)::\(name)"
+    private func cacheKey(name: String, packID: String) -> String {
+        "\(packID)::\(name)"
     }
 
     private func extractRootMotionCurve(from asset: AVURLAsset) -> RootMotionCurve? {
@@ -248,14 +218,18 @@ final class ClipStore {
         let w = 96, h = 64
         var data = [UInt8](repeating: 0, count: w * h * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &data, width: w, height: h,
-            bitsPerComponent: 8, bytesPerRow: w * 4,
-            space: cs,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return nil }
-        ctx.interpolationQuality = .low
-        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ok = data.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let ctx = CGContext(
+                data: rawBuf.baseAddress, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return false }
+            ctx.interpolationQuality = .low
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard ok else { return nil }
         var pixels = [UInt8](repeating: 0, count: w * h)
         for i in 0..<(w * h) {
             pixels[i] = data[i * 4 + 3] > 28 ? 1 : 0

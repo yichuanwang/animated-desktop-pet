@@ -67,7 +67,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             remaining: TimeInterval,
             phase: TimeInterval,
             thenRunDuration: TimeInterval = 0,
-            thenSleepDuration: TimeInterval = 0
+            thenSleepDuration: TimeInterval = 0,
+            pendingJumpSurfaceID: String? = nil,
+            pendingJumpThenPerch: Bool = false
         )
         case run(direction: CGFloat, remaining: TimeInterval, phase: TimeInterval, dustTimer: TimeInterval)
         /// Wall-bump recoil & smooth 180° turnaround (plays `turn.mov` if available, else procedural bonk + front-pivot).
@@ -89,6 +91,16 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case sleep(remaining: TimeInterval, zTimer: TimeInterval, variant: SleepVariant = .curled)
         case drag(phase: TimeInterval)
         case fall
+        case jumpUpTakeoff(elapsed: TimeInterval, duration: TimeInterval, target: Surface, targetX: CGFloat, thenPerch: Bool)
+        case jumpUpAir(target: Surface, targetX: CGFloat, thenPerch: Bool)
+        case jumpDownTakeoff(
+            elapsed: TimeInterval,
+            duration: TimeInterval,
+            departingSurfaceID: String,
+            departingWindowID: CGWindowID?,
+            horizontalDir: CGFloat,
+            thenPerchOnLanding: Bool = false
+        )
         case wallClimb(onRightWall: Bool, elapsed: TimeInterval, slideVy: CGFloat)
         case landing(elapsed: TimeInterval, duration: TimeInterval, slideVx: CGFloat, tier: LandingTier = .medium)
         /// Universal one-shot posture bridge state (plays any `<from>_to_<to>.mov`, then enters `nextState`).
@@ -105,13 +117,15 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
         func updatingLocomotionDirection(_ newDir: CGFloat) -> State {
             switch self {
-            case .walk(_, let rem, let phase, let thenRun, let thenSleep):
+            case .walk(_, let rem, let phase, let thenRun, let thenSleep, let jumpSurfID, let jumpPerch):
                 return .walk(
                     direction: newDir,
                     remaining: rem,
                     phase: phase,
                     thenRunDuration: thenRun,
-                    thenSleepDuration: thenSleep
+                    thenSleepDuration: thenSleep,
+                    pendingJumpSurfaceID: jumpSurfID,
+                    pendingJumpThenPerch: jumpPerch
                 )
             case .run(_, let rem, let phase, let dust):
                 return .run(direction: newDir, remaining: rem, phase: phase, dustTimer: dust)
@@ -133,6 +147,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             case .sleep(_, _, let variant): return variant.rawValue
             case .drag: return ClipSlot.drag.rawValue
             case .fall: return ClipSlot.fall.rawValue
+            case .jumpUpTakeoff: return ClipSlot.jumpUp.rawValue
+            case .jumpUpAir: return nil
+            case .jumpDownTakeoff: return ClipSlot.jumpDown.rawValue
             case .wallClimb: return ClipSlot.wallClimb.rawValue
             case .landing(_, _, _, let tier): return tier.rawValue
             case .meow: return ClipSlot.meow.rawValue
@@ -148,7 +165,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             case .walk, .run, .turn: return .locomotion
             case .sleep, .belly: return .lying
             case .perch: return .perched
-            case .drag, .fall, .wallClimb, .landing: return .airborne
+            case .drag, .fall, .jumpUpTakeoff, .jumpUpAir, .jumpDownTakeoff, .wallClimb, .landing: return .airborne
             case .transition(_, _, _, let next, _, _, _): return next.postureHub
             }
         }
@@ -160,11 +177,19 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     var allowWindowPerching: Bool = true {
         didSet {
-            tracker.refresh(includeAppWindows: allowWindowPerching)
-            if !allowWindowPerching && attachedSurface?.kind == .appWindow {
-                detachAndFall()
+            tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
+            if !effectiveAllowWindowPerching && attachedSurface?.kind == .appWindow {
+                if !isBusyAirborne {
+                    beginJumpDownFromWindow()
+                } else {
+                    detachAndFall()
+                }
             }
         }
+    }
+
+    private var effectiveAllowWindowPerching: Bool {
+        allowWindowPerching && currentPack.manifest.capabilities.windowPerch
     }
 
     var chaseCursorEnabled: Bool = false
@@ -188,18 +213,59 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         set { SoundPlayer.shared.isEnabled = newValue }
     }
 
-    /// Global skin toggle — applies seamlessly to EVERY scene (walk, run, perch, sleep, drag, groom, belly)!
-    var currentSkin: PetSkin = .default {
-        didSet {
-            guard currentSkin != oldValue else { return }
-            triggerBounce(intensity: 0.11)
-            canvasView.spawnHeartParticles(count: 3)
-            renderCurrentFrame(dt: 0)
-        }
+    /// Active Pet Pack (controls sprites, clips, sound, capabilities, circadian rhythm, and rendering curves).
+    private(set) var currentPack: PetPack = PetPackStore.shared.defaultPack
+
+    var currentPackID: String {
+        currentPack.id
     }
 
-    var isWearingPigHat: Bool {
-        currentSkin == .pigHat
+    func selectPetPack(id: String, announce: Bool = true) {
+        let target = PetPackStore.shared.pack(id: id)
+        guard target.id != currentPack.id else { return }
+        applyPetPack(target, announce: announce)
+    }
+
+    func cycleToNextPetPack() {
+        let next = PetPackStore.shared.nextPack(after: currentPack.id)
+        guard next.id != currentPack.id else { return }
+        applyPetPack(next, announce: true)
+    }
+
+    func reloadPetPacks() {
+        PetPackStore.shared.reload()
+        SpriteStore.shared.reload()
+        ClipStore.shared.reload()
+        SoundPlayer.shared.reload()
+        let refreshed = PetPackStore.shared.pack(id: currentPack.id)
+        applyPetPack(refreshed, announce: false)
+    }
+
+    private func applyPetPack(_ pack: PetPack, announce: Bool) {
+        currentPack = pack
+        lastRenderedClipKey = nil
+        canvasView.resetVideoCache()
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
+
+        // Gracefully exit states unsupported by the newly selected Pet Pack
+        let caps = pack.manifest.capabilities
+        if !caps.windowPerch && attachedSurface?.kind == .appWindow {
+            detachAndFall()
+        } else if !caps.wallClimb, case .wallClimb = state {
+            enterState(.fall, urgent: true)
+        } else if (!caps.tablet || ClipStore.shared.url(for: .ipad, packID: pack.id) == nil), case .ipad = state {
+            enterState(.idle(remaining: 4.0), urgent: true)
+        } else if !caps.groom, case .groom = state {
+            enterState(.idle(remaining: 4.0), urgent: true)
+        } else if !caps.belly, case .belly = state {
+            enterState(.idle(remaining: 4.0), urgent: true)
+        }
+
+        if announce {
+            triggerBounce(intensity: 0.11)
+            canvasView.spawnHeartParticles(count: 3)
+        }
+        renderCurrentFrame(dt: 0)
     }
 
     var sizePreset: PetSizePreset = .medium {
@@ -213,9 +279,27 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     private var footCenter: NSPoint = .zero
     private var velocity: CGVector = .zero
     private var facingRight: Bool = true
+    /// Single source of truth for the display the pet is currently locked to (single-screen lock + manual drag transfer).
+    /// Autonomous walks, runs, falls, wall-climbs, and window jumps NEVER cross out of `activeDisplayID`.
+    private var activeDisplayID: CGDirectDisplayID = 0
     private var attachedSurface: Surface?
     private var attachedWindowLastRect: NSRect?
     private var state: State = .idle(remaining: 2.5)
+
+    private var activeScreen: NSScreen {
+        if let locked = tracker.screen(forDisplayID: activeDisplayID) {
+            return locked
+        }
+        let fallback = (footCenter == .zero)
+            ? (NSScreen.main ?? NSScreen.screens[0])
+            : tracker.screen(nearestTo: footCenter)
+        activeDisplayID = fallback.displayID
+        return fallback
+    }
+
+    private func lockActiveDisplay(to screen: NSScreen) {
+        activeDisplayID = screen.displayID
+    }
 
     private var displayLink: CADisplayLink?
     private var lastTickTime: TimeInterval = 0
@@ -223,13 +307,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     private var surfaceScanAccum: TimeInterval = 0
     private var windowFollowAccum: TimeInterval = 0
     private enum CircadianPhase {
-        case crepuscular // 07:00–10:59 & 19:00–23:59 (feline dawn/dusk active window)
-        case midday      // 11:00–18:59 (afternoon sunbeam lounging & catnaps)
-        case lateNight   // 00:00–06:59 (deep quiet nocturnal companionship)
+        case crepuscular // Active hours defined by `manifest.behavior.crepuscularHours`
+        case midday      // Midday lounging & naps
+        case lateNight   // Deep quiet nocturnal companionship
 
-        static func current(date: Date = Date()) -> CircadianPhase {
+        static func current(for behavior: PetPackManifest.BehaviorConfig, date: Date = Date()) -> CircadianPhase {
             let hour = Calendar.current.component(.hour, from: date)
-            if (7...10).contains(hour) || (19...23).contains(hour) {
+            if behavior.isActiveHour(hour) {
                 return .crepuscular
             } else if (11...18).contains(hour) {
                 return .midday
@@ -246,11 +330,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             }
         }
 
-        var sleepDurationRange: ClosedRange<TimeInterval> {
+        func sleepDurationRange(for behavior: PetPackManifest.BehaviorConfig) -> ClosedRange<TimeInterval> {
+            let d = behavior.sleepDurations
             switch self {
-            case .crepuscular: return 85...165
-            case .midday: return 105...210
-            case .lateNight: return 135...240
+            case .crepuscular: return d.range(for: d.active, fallback: 85...165)
+            case .midday:      return d.range(for: d.midday, fallback: 105...210)
+            case .lateNight:   return d.range(for: d.lateNight, fallback: 135...240)
             }
         }
     }
@@ -300,6 +385,25 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     private var wallJumpOnRightWall: Bool = true
     private var wallJumpAirStarted: Bool = false
     private var isSteepDiving: Bool = false
+    private var windowStayElapsed: TimeInterval = 0
+    private var windowStayTarget: TimeInterval = 40.0
+    private var windowOccludedScanStreak: Int = 0
+    private var ignoredLandingSurfaceID: String? = nil
+    private var ignoredLandingWindowID: CGWindowID? = nil
+    private var ignoredLandingTimer: TimeInterval = 0
+    private var pendingPerchAfterLanding: Bool = false
+    private var jumpUpTakeoffBaseY: CGFloat = 0
+    private var jumpDownTakeoffBase: NSPoint = .zero
+    private var jumpDownDustSpawned: Bool = false
+
+    private var isBusyAirborne: Bool {
+        switch state {
+        case .drag, .fall, .wallClimb, .jumpUpTakeoff, .jumpUpAir, .jumpDownTakeoff:
+            return true
+        default:
+            return false
+        }
+    }
 
     private var isPausedForSleep = false
     private(set) var isHidden: Bool = false
@@ -313,8 +417,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private let baseGravity: CGFloat = 2400
     private var gravity: CGFloat { baseGravity * sizeScale }
-    private let baseWalkSpeed: CGFloat = 82
-    private let baseRunSpeed: CGFloat = 215
+    private var baseWalkSpeed: CGFloat { CGFloat(currentPack.manifest.behavior.baseWalkSpeed) }
+    private var baseRunSpeed: CGFloat { CGFloat(currentPack.manifest.behavior.baseRunSpeed) }
     private var windowHeight: CGFloat = PetSizePreset.medium.points
     private var windowWidth: CGFloat { round(windowHeight * PetPanel.canvasAspect) }
     /// Scale factor relative to standard 175pt preset — adapts walk/run speed, leap arc, margins & cursor chase!
@@ -330,7 +434,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         self.panel.contentView = canvasView
         self.canvasView.interactionDelegate = self
 
-        tracker.refresh(includeAppWindows: allowWindowPerching)
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
         spawnAtComfortableSpot()
         registerSleepNotifications()
     }
@@ -377,6 +481,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             enterState(.fall, urgent: true)
         } else if case .wallClimb = state {
             enterState(.fall, urgent: true)
+        } else if case .jumpUpAir = state {
+            enterState(.fall, urgent: true)
+        } else if case .jumpUpTakeoff = state {
+            enterState(.idle(remaining: 3.0), urgent: true)
+        } else if case .jumpDownTakeoff = state {
+            enterState(.idle(remaining: 3.0), urgent: true)
         }
         isHidden = true
         stopTickTimer()
@@ -398,7 +508,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         isHidden = false
         isGhostActive = false
         panel.ignoresMouseEvents = false
-        tracker.refresh(includeAppWindows: allowWindowPerching)
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
         validateAttachedSurfaceAfterFullScan()
         ghostAlpha = 0.0
         panel.alphaValue = 0.0
@@ -420,22 +530,23 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     func summonToScreenCenter() {
         ensureVisibleBeforeAction()
-        tracker.refresh(includeAppWindows: allowWindowPerching)
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
         let screen = NSScreen.main ?? NSScreen.screens[0]
+        lockActiveDisplay(to: screen)
         attachedSurface = nil
         attachedWindowLastRect = nil
         footCenter = NSPoint(x: screen.visibleFrame.midX, y: screen.visibleFrame.midY + 60)
         fallPeakY = footCenter.y
         velocity = CGVector(dx: 0, dy: 80)
         enterState(.fall, urgent: true)
-        currentHangRatio = PetPose.fall.surfaceHangRatio(for: currentSkin)
-        SoundPlayer.shared.playMeow(volume: 0.52, minCooldown: 2.0)
+        currentHangRatio = PetPose.fall.surfaceHangRatio(for: currentPack)
+        SoundPlayer.shared.playVoice(for: currentPack, volume: 0.52, minCooldown: 2.0)
         syncPanelPosition()
     }
 
-    /// Plays Zhumi's real recorded meow voice with cute bounce, hearts & bubble —
+    /// Plays the active Pet Pack's voice recording with cute bounce, hearts & bubble —
     /// staying seamlessly in her current studio pose unless a custom `meow.mov` is provided.
-    func speakMeowNow(volume: Float = 0.72) {
+    func speakMeowNow(volume: Float? = nil) {
         ensureVisibleBeforeAction()
         if case .drag = state { return }
         if case .fall = state { return }
@@ -443,10 +554,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         lastAutonomousActivity = .slept
 
         triggerBounce(intensity: 0.11)
-        canvasView.spawnMeowBubble()
+        canvasView.spawnVoiceBubble(texts: currentPack.manifest.ui.voiceBubbles)
         canvasView.spawnHeartParticles(count: 3)
 
-        if ClipStore.shared.url(for: .meow, skin: currentSkin) != nil {
+        if ClipStore.shared.url(for: .meow, packID: currentPackID) != nil {
             currentSpeedX = 0
             let alreadyMeowing: Bool
             if case .meow = state { alreadyMeowing = true } else { alreadyMeowing = false }
@@ -454,46 +565,157 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if alreadyMeowing {
                 canvasView.restartActiveVideo()
             }
+            let pack = currentPack
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) {
-                SoundPlayer.shared.playMeow(volume: volume, minCooldown: 0.85)
+                SoundPlayer.shared.playVoice(for: pack, volume: volume, minCooldown: 0.85)
             }
         } else {
             if case .sleep = state {
                 enterState(.idle(remaining: 3.5))
             }
-            SoundPlayer.shared.playMeow(volume: volume, minCooldown: 0.75)
+            SoundPlayer.shared.playVoice(for: currentPack, volume: volume, minCooldown: 0.75)
         }
     }
 
     func perchOnFrontmostWindow() {
         ensureVisibleBeforeAction()
-        allowWindowPerching = true
-        tracker.refresh(includeAppWindows: true)
-        guard let target = tracker.frontmostAppWindowSurface() else {
+        guard currentPack.manifest.capabilities.windowPerch else {
             summonToScreenCenter()
             return
         }
+        allowWindowPerching = true
+        tracker.refresh(includeAppWindows: true)
+        guard let target = tracker.frontmostAppWindowSurface(preferringDisplayID: activeDisplayID) else {
+            summonToScreenCenter()
+            return
+        }
+        // Already on this window? Smoothly play `idle_to_perch.mov -> perch.mov`!
+        if attachedSurface?.windowID == target.windowID && target.windowID != nil {
+            enterState(.perch(remaining: TimeInterval.random(in: 14...26), phase: 0))
+            return
+        }
+        // Same screen & above current position? Perform a real leap right onto the window!
+        let targetOnSameScreen = (target.displayID == activeScreen.displayID)
+        if !isBusyAirborne && targetOnSameScreen && target.topY > footCenter.y + 40 {
+            beginJumpUpToSurface(target, thenPerch: true)
+            return
+        }
+        // Already perched on a higher window and target window lies below? Jump down gracefully!
+        if !isBusyAirborne && targetOnSameScreen && attachedSurface?.kind == .appWindow && target.topY < footCenter.y - 30 {
+            let dir: CGFloat = abs(target.midX - footCenter.x) > 20
+                ? (target.midX >= footCenter.x ? 1 : -1)
+                : (facingRight ? 1 : -1)
+            beginJumpDownFromWindow(preferredDir: dir, thenPerchOnLanding: true)
+            return
+        }
+        if target.displayID != 0 {
+            activeDisplayID = target.displayID
+        }
         attachedSurface = target
         attachedWindowLastRect = target.windowID.flatMap { tracker.liveWindowFrame(windowID: $0) }
+        windowStayElapsed = 0
+        windowStayTarget = TimeInterval.random(in: 26...50)
         footCenter = NSPoint(x: target.midX, y: target.topY)
         velocity = .zero
         currentSpeedX = 0
         enterState(.perch(remaining: TimeInterval.random(in: 12...24), phase: 0), urgent: true)
-        currentHangRatio = PetPose.perch.surfaceHangRatio(for: currentSkin)
+        currentHangRatio = PetPose.perch.surfaceHangRatio(for: currentPack)
         triggerBounce(intensity: 0.14)
         canvasView.spawnHeartParticles(count: 2)
         syncPanelPosition()
     }
 
+    private func preferredLandingX(on target: Surface) -> CGFloat {
+        let pad = min(target.width * 0.28, windowWidth * 0.34)
+        let lo = target.minX + pad
+        let hi = target.maxX - pad
+        guard lo <= hi else { return target.midX }
+        return min(hi, max(lo, footCenter.x))
+    }
+
+    /// Autonomous or user-triggered real feline jump UP onto an elevated window ledge (even unfocused!).
+    private func beginJumpUpToSurface(_ target: Surface, thenPerch: Bool) {
+        guard !isBusyAirborne else { return }
+        let landingX = preferredLandingX(on: target)
+        let dx = landingX - footCenter.x
+        let maxDirectJumpDx = 230 * sizeScale
+        if abs(dx) > maxDirectJumpDx {
+            let dir: CGFloat = dx > 0 ? 1 : -1
+            let walkDist = max(40 * sizeScale, abs(dx) - 115 * sizeScale)
+            let estWalk = max(0.8, min(10.0, Double(walkDist / max(36, walkSpeed))))
+            enterState(.walk(
+                direction: dir,
+                remaining: estWalk,
+                phase: 0,
+                pendingJumpSurfaceID: target.id,
+                pendingJumpThenPerch: thenPerch
+            ))
+            return
+        }
+        launchJumpUpTakeoff(toward: target, landingX: landingX, thenPerch: thenPerch)
+    }
+
+    private func launchJumpUpTakeoff(toward target: Surface, landingX: CGFloat, thenPerch: Bool) {
+        let dur = ClipStore.shared.duration(for: .jumpUp, packID: currentPackID) ?? 0.42
+        jumpUpTakeoffBaseY = footCenter.y
+        if abs(landingX - footCenter.x) > 14 {
+            facingRight = landingX >= footCenter.x
+        }
+        enterState(.jumpUpTakeoff(
+            elapsed: 0,
+            duration: min(2.2, max(0.32, dur)),
+            target: target,
+            targetX: landingX,
+            thenPerch: thenPerch
+        ))
+    }
+
+    /// Autonomous real feline jump DOWN from an elevated app window back to the desktop floor (or lower ledge).
+    /// Automatically plays `perch_to_idle.mov` first if currently perched, then `jump_down.mov -> fall.png -> land_*.mov`!
+    private func beginJumpDownFromWindow(preferredDir: CGFloat? = nil, thenPerchOnLanding: Bool = false) {
+        guard !isBusyAirborne, let surf = attachedSurface, surf.kind == .appWindow else { return }
+        if case .transition(_, _, _, .jumpDownTakeoff, _, _, _) = state { return }
+        let screen = activeScreen
+        let vf = screen.visibleFrame
+        let spaceLeft = footCenter.x - vf.minX
+        let spaceRight = vf.maxX - footCenter.x
+        let dir: CGFloat
+        if let preferred = preferredDir {
+            dir = preferred >= 0 ? 1 : -1
+        } else {
+            // Preserve Zhumi's current facing direction whenever that side has comfortable horizontal clearance
+            // so `perch -> perch_to_idle -> jump_down` NEVER snaps with a 180° horizontal mirror flip!
+            let currentDir: CGFloat = facingRight ? 1 : -1
+            let clearanceAhead = currentDir > 0 ? spaceRight : spaceLeft
+            let minClearance = 135 * sizeScale
+            if clearanceAhead >= minClearance {
+                dir = currentDir
+            } else {
+                dir = spaceRight >= spaceLeft ? 1 : -1
+            }
+        }
+        jumpDownTakeoffBase = footCenter
+        jumpDownDustSpawned = false
+        let dur = ClipStore.shared.duration(for: .jumpDown, packID: currentPackID) ?? 0.42
+        enterState(.jumpDownTakeoff(
+            elapsed: 0,
+            duration: min(2.2, max(0.32, dur)),
+            departingSurfaceID: surf.id,
+            departingWindowID: surf.windowID,
+            horizontalDir: dir,
+            thenPerchOnLanding: thenPerchOnLanding
+        ))
+    }
+
     private func resolveAvailableGroomVariant(_ desired: GroomVariant) -> GroomVariant {
-        guard ClipStore.shared.url(named: desired.rawValue, skin: currentSkin) != nil else {
+        guard ClipStore.shared.url(named: desired.rawValue, packID: currentPackID) != nil else {
             return .face
         }
         return desired
     }
 
     private func resolveAvailableSleepVariant(_ desired: SleepVariant) -> SleepVariant {
-        guard ClipStore.shared.url(named: desired.rawValue, skin: currentSkin) != nil else {
+        guard ClipStore.shared.url(named: desired.rawValue, packID: currentPackID) != nil else {
             return .curled
         }
         return desired
@@ -510,9 +732,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
     }
 
-    private func pickNaturalSleepVariant(phase: CircadianPhase = .current()) -> SleepVariant {
+    private func pickNaturalSleepVariant(phase: CircadianPhase? = nil) -> SleepVariant {
+        let p = phase ?? CircadianPhase.current(for: currentPack.manifest.behavior)
         let sideChance: Double
-        switch phase {
+        switch p {
         case .midday:      sideChance = 0.55
         case .crepuscular: sideChance = 0.45
         case .lateNight:   sideChance = 0.28
@@ -522,11 +745,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     func groomNow() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        guard currentPack.manifest.capabilities.groom else { return }
+        if isBusyAirborne { return }
         currentSpeedX = 0
-        // Cycle through all 3 real Zhumi grooming styles on repeated clicks (face wash -> Buddha-sit -> rear groom)!
         let all: [GroomVariant] = [.face, .slouch, .butt]
         let chosen = resolveAvailableGroomVariant(all[manualGroomCycleIndex % all.count])
         manualGroomCycleIndex += 1
@@ -535,11 +756,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     func watchTabletNow() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        guard currentPack.manifest.capabilities.tablet else { return }
+        if isBusyAirborne { return }
         currentSpeedX = 0
-        if ClipStore.shared.url(for: .ipad, skin: currentSkin) != nil {
+        if ClipStore.shared.url(for: .ipad, packID: currentPackID) != nil {
             enterState(.ipad(remaining: TimeInterval.random(in: 18.0...28.0), phase: 0))
         } else {
             enterState(.idle(remaining: 5.0))
@@ -548,53 +768,36 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     func bellyKneadNow() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        guard currentPack.manifest.capabilities.belly else { return }
+        if isBusyAirborne { return }
         currentSpeedX = 0
         enterState(.belly(remaining: TimeInterval.random(in: 7.5...11.0), phase: 0))
     }
 
-    func reloadCustomClips() {
-        ClipStore.shared.reload()
-        canvasView.resetVideoCache()
-        renderCurrentFrame(dt: 0)
-    }
-
     func napNow() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        if isBusyAirborne { return }
         currentSpeedX = 0
         energy = min(energy, 0.35)
-        // Alternate curled-ball & stretched side-sleep on manual clicks so both real Zhumi sleep styles are easy to enjoy
         let chosen: SleepVariant = (manualSleepCycleIndex % 2 == 0)
             ? resolveAvailableSleepVariant(.side)
             : .curled
         manualSleepCycleIndex += 1
-        enterState(.sleep(remaining: TimeInterval.random(in: CircadianPhase.current().sleepDurationRange), zTimer: 1.8, variant: chosen))
-        canvasView.spawnSleepZ()
-    }
-
-    func togglePigHat() {
-        currentSkin = (currentSkin == .pigHat) ? .default : .pigHat
+        let behavior = currentPack.manifest.behavior
+        let durRange = CircadianPhase.current(for: behavior).sleepDurationRange(for: behavior)
+        enterState(.sleep(remaining: TimeInterval.random(in: durRange), zTimer: 1.6, variant: chosen))
     }
 
     func triggerPlayfulWalk() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        if isBusyAirborne { return }
         let dir = preferredDirectionForCurrentSurface()
         enterState(.walk(direction: dir, remaining: TimeInterval.random(in: 4.0...7.0), phase: 0))
     }
 
     func triggerZoomiesRun() {
         ensureVisibleBeforeAction()
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        if isBusyAirborne { return }
         let dir = preferredDirectionForCurrentSurface()
         enterState(.run(direction: dir, remaining: TimeInterval.random(in: 3.0...5.2), phase: 0, dustTimer: 0.08))
         canvasView.spawnDustPuff(movingRight: dir > 0)
@@ -614,10 +817,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func spawnAtComfortableSpot() {
         let screen = NSScreen.main ?? NSScreen.screens[0]
+        lockActiveDisplay(to: screen)
         // Prefer the quiet bottom-right corner nest on startup so Zhumi never spawns on top of center app input boxes.
-        let floor = tracker.surfaces.first(where: { $0.kind == .screenFloor && screen.frame.contains(NSPoint(x: $0.midX, y: $0.topY)) })
+        let floor = tracker.floorSurface(on: screen)
             ?? tracker.surfaces.first(where: { $0.kind == .screenFloor })
-        if let dock = tracker.surfaces.first(where: { $0.kind == .dock && screen.frame.contains(NSPoint(x: $0.midX, y: $0.topY)) }),
+        if let dock = tracker.surfaces.first(where: { $0.kind == .dock && $0.displayID == screen.displayID }),
            dock.maxX >= screen.visibleFrame.maxX - 240 {
             attachedSurface = dock
             footCenter = NSPoint(x: dock.maxX - 90, y: dock.topY)
@@ -633,8 +837,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         lastAutonomousActivity = .slept
         let b = horizontalMovementBounds(for: attachedSurface)
         footCenter.x = min(max(footCenter.x, b.minX), b.maxX)
-        currentHangRatio = PetPose.idle.surfaceHangRatio(for: currentSkin)
-        currentVisualScale = PetPose.idle.visualScale(for: currentSkin)
+        currentHangRatio = PetPose.idle.surfaceHangRatio(for: currentPack)
+        currentVisualScale = PetPose.idle.visualScale(for: currentPack)
         syncPanelPosition()
     }
 
@@ -645,7 +849,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         let pSize = PetPanel.panelSize(forCatHeight: windowHeight)
         let pose = currentPoseForRender()
         let bottomMargin = windowHeight * PetPanel.bottomMarginRatio
-        let hangOffset = windowHeight * pose.surfaceHangRatio(for: currentSkin)
+        let hangOffset = windowHeight * pose.surfaceHangRatio(for: currentPack)
         let newFrame = NSRect(
             x: round(footCenter.x - pSize.width * 0.5),
             y: round(footCenter.y - bottomMargin - hangOffset),
@@ -675,17 +879,29 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         if wallClimbCooldown > 0 {
             wallClimbCooldown = max(0, wallClimbCooldown - dt)
         }
+        if ignoredLandingTimer > 0 {
+            ignoredLandingTimer = max(0, ignoredLandingTimer - dt)
+            if ignoredLandingTimer <= 0 {
+                ignoredLandingSurfaceID = nil
+                ignoredLandingWindowID = nil
+            }
+        }
+        if attachedSurface?.kind == .appWindow {
+            windowStayElapsed += dt
+        } else if attachedSurface != nil {
+            windowStayElapsed = 0
+        }
 
         let scanInterval: TimeInterval
         switch state {
-        case .fall, .drag, .run: scanInterval = 0.22
+        case .fall, .drag, .run, .jumpUpAir: scanInterval = 0.22
         case .walk: scanInterval = 0.45
         default: scanInterval = 1.2
         }
         surfaceScanAccum += dt
         if surfaceScanAccum >= scanInterval {
             surfaceScanAccum = 0
-            tracker.refreshAsync(includeAppWindows: allowWindowPerching) { [weak self] in
+            tracker.refreshAsync(includeAppWindows: effectiveAllowWindowPerching) { [weak self] in
                 self?.validateAttachedSurfaceAfterFullScan()
             }
         }
@@ -801,12 +1017,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 triggerBounce(intensity: 0.09)
                 canvasView.spawnHeartParticles(count: 3)
                 // Keep smooth studio video playing instead of flashing out to a static sprite PNG!
-                let activeHasVideo = state.clipKey.flatMap { ClipStore.shared.url(named: $0, skin: currentSkin) } != nil
+                let activeHasVideo = state.clipKey.flatMap { ClipStore.shared.url(named: $0, packID: currentPackID) } != nil
                 if !activeHasVideo {
                     enterState(.happy(remaining: 1.8), urgent: true)
                 }
                 if Double.random(in: 0...1) < 0.45 {
-                    SoundPlayer.shared.playMeow(volume: 0.42, minCooldown: 4.5)
+                    SoundPlayer.shared.playVoice(for: currentPack, volume: 0.42, minCooldown: 4.5)
                 }
             }
         } else {
@@ -816,11 +1032,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func evaluateCursorChase(dt: TimeInterval) {
         switch state {
-        case .drag, .fall, .wallClimb, .landing, .happy, .meow, .transition, .turn: return
+        case .drag, .fall, .jumpUpTakeoff, .jumpUpAir, .jumpDownTakeoff, .wallClimb, .landing, .happy, .meow, .transition, .turn: return
         default: break
         }
 
         let mouse = NSEvent.mouseLocation
+        guard activeScreen.frame.contains(mouse) else { return }
         let dx = mouse.x - footCenter.x
         let dy = mouse.y - (footCenter.y + windowHeight * 0.35)
         let absDx = abs(dx)
@@ -847,7 +1064,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             }
         } else if absDx > walkThreshold && absDx <= sprintThreshold {
             facingRight = dir > 0
-            if case .walk(_, _, let phase, _, _) = state {
+            if case .walk(_, _, let phase, _, _, _, _) = state {
                 state = .walk(direction: dir, remaining: 0.6, phase: phase)
             } else if case .run(_, _, let phase, let dust) = state, absDx > keepRunThreshold {
                 state = .run(direction: dir, remaining: 0.4, phase: phase, dustTimer: dust)
@@ -869,9 +1086,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func followAttachedWindowIfNeeded() {
         guard let surf = attachedSurface, surf.kind == .appWindow, let winID = surf.windowID else { return }
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        if isBusyAirborne { return }
 
         guard let liveRect = tracker.liveWindowFrame(windowID: winID) else {
             detachAndFall()
@@ -889,8 +1104,14 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 if maxX > minX {
                     footCenter.x = min(maxX, max(minX, footCenter.x))
                 }
+                // If user drags the window the pet is perched on into another display, follow that window cleanly
+                let windowHostScreen = tracker.screen(nearestTo: NSPoint(x: footCenter.x, y: footCenter.y + windowHeight * 0.45))
+                if windowHostScreen.displayID != activeDisplayID {
+                    lockActiveDisplay(to: windowHostScreen)
+                }
                 attachedSurface = Surface(
                     id: surf.id,
+                    displayID: activeDisplayID,
                     windowID: winID,
                     ownerPID: surf.ownerPID,
                     ownerName: surf.ownerName,
@@ -906,9 +1127,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func validateAttachedSurfaceAfterFullScan() {
         guard let surf = attachedSurface else { return }
-        if case .drag = state { return }
-        if case .fall = state { return }
-        if case .wallClimb = state { return }
+        if isBusyAirborne { return }
 
         switch surf.kind {
         case .appWindow:
@@ -916,14 +1135,30 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if let updated = tracker.surfaces.first(where: {
                 $0.windowID == winID && footCenter.x >= $0.minX - 18 && footCenter.x <= $0.maxX + 18
             }) {
+                windowOccludedScanStreak = 0
                 attachedSurface = updated
                 footCenter.y = updated.topY
-            } else {
+            } else if tracker.liveWindowFrame(windowID: winID) == nil {
+                // Window actually closed, minimized, or left the current Space -> fall immediately
+                windowOccludedScanStreak = 0
                 detachAndFall()
+            } else {
+                // Window is still on screen, just occluded (or transient menu/sheet over ledge).
+                // Never abort an active perch/jump-down bridge clip; wait 2 scans and jump down gracefully!
+                if case .transition(let clipName, _, _, _, _, _, _) = state,
+                   (clipName == "idle_to_perch" || clipName == "perch_to_idle") {
+                    return
+                }
+                windowOccludedScanStreak += 1
+                if windowOccludedScanStreak >= 2 {
+                    windowOccludedScanStreak = 0
+                    beginJumpDownFromWindow()
+                }
             }
         case .dock:
+            let curDisplayID = activeScreen.displayID
             if let updatedDock = tracker.surfaces.first(where: {
-                $0.kind == .dock && footCenter.x >= $0.minX - 24 && footCenter.x <= $0.maxX + 24
+                $0.kind == .dock && $0.displayID == curDisplayID && footCenter.x >= $0.minX - 24 && footCenter.x <= $0.maxX + 24
             }) {
                 attachedSurface = updatedDock
                 footCenter.y = updatedDock.topY
@@ -931,13 +1166,17 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 detachAndFall()
             }
         case .screenFloor:
-            break
+            if let floor = tracker.floorSurface(on: activeScreen) {
+                attachedSurface = floor
+                footCenter.y = floor.topY
+            }
         }
     }
 
     private func detachAndFall() {
         attachedSurface = nil
         attachedWindowLastRect = nil
+        windowOccludedScanStreak = 0
         fallPeakY = footCenter.y
         velocity = CGVector(dx: currentSpeedX * 0.45, dy: -20)
         currentSpeedX = 0
@@ -956,7 +1195,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     ///    d) Else silky zero-flicker A/B cross-dissolve fallback.
     private func locomotionMetrics(for s: State) -> (direction: CGFloat, speed: CGFloat)? {
         switch s {
-        case .walk(let dir, _, _, _, _): return (dir, walkSpeed)
+        case .walk(let dir, _, _, _, _, _, _): return (dir, walkSpeed)
         case .run(let dir, _, _, _): return (dir, runSpeed)
         default: return nil
         }
@@ -973,17 +1212,16 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     ) -> CGFloat {
         let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
         let t = live?.time ?? elapsed
-        let dur = live?.duration ?? duration ?? ClipStore.shared.duration(named: clipName, skin: currentSkin) ?? 0
+        let dur = live?.duration ?? duration ?? ClipStore.shared.duration(named: clipName, packID: currentPackID) ?? 0
         if let speed = ClipStore.shared.rootMotionSpeed(
             named: clipName,
-            skin: currentSkin,
+            packID: currentPackID,
             atTime: t,
             duration: dur,
             looping: looping,
             windowHeight: windowHeight
         ) {
-            // `--full-height` locomotion bridges encode 0.86x canvas height vs `0.86h` loops, counter-scaled 1.16x in render
-            let fullHeightMult: CGFloat = (clipName == "walk_to_run" || clipName == "run_to_walk") ? 1.16 : 1.0
+            let fullHeightMult = CGFloat(currentPack.manifest.rendering.fullHeightRootMotionMult[clipName] ?? 1.0)
             return speed * fullHeightMult
         }
         return fallback
@@ -1003,11 +1241,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             return (tl.direction, v0, tl.speed)
         }
         if let tl = toLoco {
-            let hasRM = ClipStore.shared.rootMotionCurve(named: clipName, skin: currentSkin) != nil
+            let hasRM = ClipStore.shared.rootMotionCurve(named: clipName, packID: currentPackID) != nil
             return (hasRM ? tl.direction : 0, 0, 0)
         }
         if let fl = fromLoco {
-            let hasRM = ClipStore.shared.rootMotionCurve(named: clipName, skin: currentSkin) != nil
+            let hasRM = ClipStore.shared.rootMotionCurve(named: clipName, packID: currentPackID) != nil
             return (hasRM ? fl.direction : 0, 0, 0)
         }
         return (0, 0, 0)
@@ -1017,7 +1255,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     /// Cat nose/tail extend up to ±0.45 * windowWidth from `footCenter.x`, so screen edges enforce
     /// `0.46 * windowWidth + 4pt` padding so Zhumi NEVER walks off-screen before turning back!
     private func horizontalMovementBounds(for surface: Surface?) -> (minX: CGFloat, maxX: CGFloat) {
-        let screen = tracker.screen(containing: footCenter)
+        let screen = activeScreen
         let vf = screen.visibleFrame
         let screenPad = windowWidth * 0.46 + 4.0
         let screenMinX = vf.minX + screenPad
@@ -1052,10 +1290,14 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func desiredFacingRight(for target: State) -> Bool? {
         switch target {
-        case .walk(let dir, _, _, _, _), .run(let dir, _, _, _):
+        case .walk(let dir, _, _, _, _, _, _), .run(let dir, _, _, _):
+            return dir > 0
+        case .jumpUpTakeoff(_, _, _, let targetX, _):
+            return abs(targetX - footCenter.x) > 12 ? (targetX >= footCenter.x) : nil
+        case .jumpDownTakeoff(_, _, _, _, let dir, _):
             return dir > 0
         case .ipad:
-            // Face inward so the mini goldfish tablet stays cleanly away from screen edges
+            // Face inward so the mouse-hunting tablet stays cleanly away from screen edges
             let b = horizontalMovementBounds(for: attachedSurface)
             return (b.maxX - footCenter.x) >= (footCenter.x - b.minX)
         default:
@@ -1099,8 +1341,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         var resolvedTarget = desired
         if fromHub != .locomotion,
            case .run(let dir, let runRem, _, _) = desired {
-            let hasWalkToRun = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.run.rawValue, skin: currentSkin) != nil
-            let hasIdleToWalk = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, skin: currentSkin) != nil
+            let hasWalkToRun = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.run.rawValue, packID: currentPackID) != nil
+            let hasIdleToWalk = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID) != nil
             if !(hasIdleToWalk && hasWalkToRun) {
                 resolvedTarget = .walk(direction: dir, remaining: 0.85, phase: 0, thenRunDuration: runRem)
             }
@@ -1111,8 +1353,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
         // 3a) Direct convention bridge `<from>_to_<to>.mov` (driven by embedded Root-Motion curve!)
         if let fk = fromKey, let tk = toKey,
-           let bridgeName = ClipStore.shared.transitionClipName(from: fk, to: tk, skin: currentSkin),
-           let dur = ClipStore.shared.duration(named: bridgeName, skin: currentSkin) {
+           let bridgeName = ClipStore.shared.transitionClipName(from: fk, to: tk, packID: currentPackID),
+           let dur = ClipStore.shared.duration(named: bridgeName, packID: currentPackID) {
             // Only apply new facing direction when departing from the neutral seated `idle` hub (or locomotion-to-locomotion);
             // never mirror-flip an asymmetric resting posture on frame 0 of its exit bridge!
             if fk == ClipSlot.idle.rawValue || fromHub == .locomotion,
@@ -1134,11 +1376,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
 
         // 3b) Exit-to-hub bridge `<from>_to_idle.mov` (chains onward via `idle_to_*` upon completion!)
-        // Deliberately keep `facingRight` unchanged while exiting `sleep`/`groom`/`belly` so Zhumi never
-        // mirror-flips 180° mid-pose — target facing direction is applied once she arrives at `idle`!
         if let fk = fromKey, let tk = toKey, fk != tk, fk != ClipSlot.idle.rawValue, tk != ClipSlot.idle.rawValue,
-           let exitBridge = ClipStore.shared.transitionClipName(from: fk, to: ClipSlot.idle.rawValue, skin: currentSkin),
-           let dur = ClipStore.shared.duration(named: exitBridge, skin: currentSkin) {
+           let exitBridge = ClipStore.shared.transitionClipName(from: fk, to: ClipSlot.idle.rawValue, packID: currentPackID),
+           let dur = ClipStore.shared.duration(named: exitBridge, packID: currentPackID) {
             let m = transitionMotionParams(clipName: exitBridge, from: state, to: .idle(remaining: 0))
             nextCrossfadeDuration = entryFade
             state = .transition(
@@ -1153,25 +1393,30 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             return
         }
 
-        // 3c) Already on `.seated` hub (e.g. `idle`, `groom`, `meow`, or future seated modes):
-        //     - If target has direct `idle_to_<to>.mov`, play it;
-        //     - If target is `run` and `idle_to_walk` + `walk_to_run` exist, start `idle_to_walk` (which chains straight into `walk_to_run`!).
-        if fromHub == .seated, let tk = toKey, tk != ClipSlot.idle.rawValue {
+        let fromLanding = (
+            fromKey == ClipSlot.land.rawValue
+            || fromKey == ClipSlot.landSoft.rawValue
+            || fromKey == ClipSlot.landHigh.rawValue
+            || fromKey == ClipSlot.landDive.rawValue
+        )
+
+        // 3c) Already on `.seated` hub (including `.landing`, whose final frame is pixel-locked on canonical `idle` f0!):
+        if (fromHub == .seated || fromLanding), let tk = toKey, tk != ClipSlot.idle.rawValue {
             let firstHopTarget: String?
-            if ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: tk, skin: currentSkin) != nil {
+            if ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: tk, packID: currentPackID) != nil {
                 firstHopTarget = tk
             } else if tk == ClipSlot.run.rawValue,
-                      ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, skin: currentSkin) != nil {
+                      ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID) != nil {
                 firstHopTarget = ClipSlot.walk.rawValue
             } else {
                 firstHopTarget = nil
             }
             if let hop = firstHopTarget,
-               let enterBridge = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: hop, skin: currentSkin),
-               let dur = ClipStore.shared.duration(named: enterBridge, skin: currentSkin) {
+               let enterBridge = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: hop, packID: currentPackID),
+               let dur = ClipStore.shared.duration(named: enterBridge, packID: currentPackID) {
                 if let f = desiredFacingRight(for: resolvedTarget) { facingRight = f }
                 let m = transitionMotionParams(clipName: enterBridge, from: state, to: resolvedTarget)
-                nextCrossfadeDuration = entryFade
+                nextCrossfadeDuration = fromLanding ? 0.05 : entryFade
                 state = .transition(
                     clipName: enterBridge,
                     elapsed: 0,
@@ -1186,14 +1431,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
 
         if let f = desiredFacingRight(for: resolvedTarget) { facingRight = f }
-        // Pixel-locked landing -> idle uses a crisp 0.05s dissolve (all 3 landing clips end on canonical idle f0!);
-        // Direct non-bridged pose shifts (`idle <-> ipad`, `idle <-> perch`) use a gentle solid cross-dissolve.
-        let fromLanding = (
-            fromKey == ClipSlot.land.rawValue
-            || fromKey == ClipSlot.landSoft.rawValue
-            || fromKey == ClipSlot.landHigh.rawValue
-            || fromKey == ClipSlot.landDive.rawValue
-        )
+        // Pixel-locked landing -> idle uses a crisp 0.05s dissolve (all 4 landing clips end on canonical idle f0!);
+        // Direct non-bridged pose shifts (`idle <-> ipad`) use a gentle solid cross-dissolve.
         if fromLanding && toKey == ClipSlot.idle.rawValue {
             nextCrossfadeDuration = 0.05
         } else if toKey == ClipSlot.ipad.rawValue || fromKey == ClipSlot.ipad.rawValue {
@@ -1215,7 +1454,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     private func stepState(dt: TimeInterval) {
-        let drainMult = CircadianPhase.current().energyDrainMultiplier
+        let behavior = currentPack.manifest.behavior
+        let drainMult = CircadianPhase.current(for: behavior).energyDrainMultiplier
         switch state {
         case .idle(let remaining):
             currentSpeedX = 0
@@ -1228,7 +1468,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 state = .idle(remaining: nextRem)
             }
 
-        case .walk(var dir, let remaining, let phase, let thenRunDur, let thenSleepDur):
+        case .walk(var dir, let remaining, let phase, let thenRunDur, let thenSleepDur, let jumpSurfID, let jumpThenPerch):
             energy = max(0.0, energy - (dt / 28.0) * drainMult)
             facingRight = dir > 0
             let targetMag = rootMotionTargetSpeed(
@@ -1249,6 +1489,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 if thenSleepDur > 0 {
                     // Reached the corner nest wall — curl right up to nap instead of bouncing back to screen center!
                     enterState(.sleep(remaining: thenSleepDur, zTimer: 2.2, variant: pickNaturalSleepVariant()))
+                } else if let jid = jumpSurfID,
+                          let liveTarget = tracker.surfaces.first(where: { $0.id == jid && $0.kind == .appWindow }) {
+                    launchJumpUpTakeoff(toward: liveTarget, landingX: preferredLandingX(on: liveTarget), thenPerch: jumpThenPerch)
                 } else {
                     beginWallBumpTurn(fromDirection: -newDir, toDirection: newDir, hardImpact: false, resumeWalkRemaining: max(2.2, remaining))
                 }
@@ -1257,17 +1500,17 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 break
             }
 
-            // Predictive seam-locked wall turnaround (skipped when walking to a corner nest to sleep!)
-            if thenSleepDur == 0, ClipStore.shared.url(for: .turn, skin: currentSkin) != nil {
+            // Predictive seam-locked wall turnaround (skipped when walking to a corner nest or jump-up takeoff!)
+            if thenSleepDur == 0 && jumpSurfID == nil, ClipStore.shared.url(for: .turn, packID: currentPackID) != nil {
                 let distAhead = remainingDistanceAhead(direction: dir)
                 let nearPrimarySeam = distAhead <= 145 * sizeScale && canvasView.isActiveLoopNearSeam(tolerance: 0.14)
                 let nearSecondaryStride: Bool = {
-                    guard distAhead <= 50 * sizeScale,
+                    guard let secondarySeam = currentPack.manifest.rendering.walkSecondarySeamTime,
+                          distAhead <= 50 * sizeScale,
                           let live = canvasView.activeVideoPlaybackTime(forClip: ClipSlot.walk.rawValue) else {
                         return false
                     }
-                    // Measured highest mid-loop IoU match with `turn.mov` f0 (`walk f067`, t=1.117s, IoU=0.884)
-                    return abs(live.time - 1.12) <= 0.12
+                    return abs(live.time - secondarySeam) <= 0.12
                 }()
                 if nearPrimarySeam || nearSecondaryStride {
                     beginWallBumpTurn(
@@ -1282,7 +1525,29 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             }
 
             let nextRem = remaining - dt
-            if thenSleepDur > 0 {
+            if let jid = jumpSurfID {
+                let liveTarget = tracker.surfaces.first(where: { $0.id == jid && $0.kind == .appWindow })
+                if let liveTarget {
+                    let lx = preferredLandingX(on: liveTarget)
+                    let closeEnough = abs(lx - footCenter.x) <= 185 * sizeScale
+                    if (closeEnough || nextRem <= 0) && readyForAutonomousExit(remaining: min(0, nextRem), seamTolerance: 0.16) {
+                        launchJumpUpTakeoff(toward: liveTarget, landingX: lx, thenPerch: jumpThenPerch)
+                    } else {
+                        let speedFactor = Double(abs(currentSpeedX) / max(1, walkSpeed))
+                        state = .walk(
+                            direction: dir,
+                            remaining: nextRem,
+                            phase: phase + dt * max(0.4, speedFactor),
+                            thenRunDuration: 0,
+                            thenSleepDuration: 0,
+                            pendingJumpSurfaceID: jid,
+                            pendingJumpThenPerch: jumpThenPerch
+                        )
+                    }
+                } else {
+                    enterState(.idle(remaining: 2.5))
+                }
+            } else if thenSleepDur > 0 {
                 let nearCorner = remainingDistanceAhead(direction: dir) <= 88 * sizeScale
                 if (nearCorner || nextRem <= 0) && readyForAutonomousExit(remaining: min(0, nextRem), seamTolerance: 0.16) {
                     enterState(.sleep(remaining: thenSleepDur, zTimer: 2.2, variant: pickNaturalSleepVariant()))
@@ -1348,12 +1613,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 dustTimer = TimeInterval.random(in: 0.16...0.26)
             }
 
-            // Predictive edge braking: decelerate smoothly via `run_to_walk` BEFORE reaching a screen wall
+            // Predictive edge braking: decelerate smoothly via `run_to_walk` BEFORE reaching any wall/ledge edge
             // instead of colliding mid-gallop and instant-flipping like an ice-skating drift!
             let distAhead = remainingDistanceAhead(direction: dir)
-            let onScreenWall = (attachedSurface == nil || attachedSurface?.kind == .screenFloor || attachedSurface?.kind == .dock)
             let brakeMargin = 200 * sizeScale
-            let mustBrakeForWall = onScreenWall && distAhead <= brakeMargin
+            let mustBrakeForWall = distAhead <= brakeMargin
                 && (canvasView.isActiveLoopNearSeam(tolerance: 0.28) || distAhead <= 95 * sizeScale)
 
             let nextRem = remaining - dt
@@ -1439,12 +1703,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 lastAutonomousActivity = .groomed
                 // Iconic real Zhumi combo (`IMG_3279.MOV`): finish rear grooming -> smug blink -> flop straight into side-sleep!
                 let canDirectFlop = (variant == .butt)
-                    && ClipStore.shared.transitionClipName(from: GroomVariant.butt.rawValue, to: SleepVariant.side.rawValue, skin: currentSkin) != nil
+                    && ClipStore.shared.transitionClipName(from: GroomVariant.butt.rawValue, to: SleepVariant.side.rawValue, packID: currentPackID) != nil
                     && energy < 0.65
                     && Double.random(in: 0...1) < 0.60
                 if canDirectFlop {
+                    let durRange = CircadianPhase.current(for: behavior).sleepDurationRange(for: behavior)
                     enterState(.sleep(
-                        remaining: TimeInterval.random(in: CircadianPhase.current().sleepDurationRange),
+                        remaining: TimeInterval.random(in: durRange),
                         zTimer: 2.4,
                         variant: .side
                     ))
@@ -1480,10 +1745,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case .sleep(let remaining, var zTimer, let variant):
             currentSpeedX = 0
             energy = min(1.0, energy + dt / 145.0)
-            zTimer -= dt
-            if zTimer <= 0 {
-                canvasView.spawnSleepZ()
-                zTimer = TimeInterval.random(in: 4.0...6.5)
+            // Only float `Zzz` for sleep variants explicitly opted into by the active Pet Pack manifest!
+            if currentPack.manifest.capabilities.sleepZzzVariants.contains(variant.rawValue) {
+                zTimer -= dt
+                if zTimer <= 0 {
+                    canvasView.spawnSleepZ()
+                    zTimer = TimeInterval.random(in: 4.0...6.5)
+                }
             }
             let nextRem = remaining - dt
             if readyForAutonomousExit(remaining: nextRem) {
@@ -1539,11 +1807,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 // Phase B (u >= 0.56): zero fake upward hop (`vy <= 0`), gentle wall clearance (`~125 pt/s`),
                 //   releasing cleanly into a steep ~75° Newtonian dive right into `fall_dive.png -> land_dive.mov`!
                 let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
-                let hasVideo = ClipStore.shared.url(named: clipName, skin: currentSkin) != nil
+                let hasVideo = ClipStore.shared.url(named: clipName, packID: currentPackID) != nil
                 let t = live?.time ?? (hasVideo ? 0.0 : transElapsed)
                 let dur = max(0.01, live?.duration ?? transDuration)
                 let u = CGFloat(min(1.0, max(0.0, t / dur)))
-                let screen = tracker.screen(containing: footCenter)
+                let screen = activeScreen
                 let vf = screen.visibleFrame
                 let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
                 let launchU: CGFloat = 0.56
@@ -1570,7 +1838,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     let takeoffY = max(floorY + 24.0 * sizeScale, wallJumpOrigin.y - 24.0 * sizeScale)
                     let tAir = CGFloat(Double(u - launchU) * dur)
                     let prevY = footCenter.y
-                    footCenter.x = takeoffX + wallJumpLaunchVx * tAir
+                    let bezelGuard = windowWidth * 0.16
+                    footCenter.x = min(vf.maxX - bezelGuard, max(vf.minX + bezelGuard, takeoffX + wallJumpLaunchVx * tAir))
                     footCenter.y = takeoffY + wallJumpLaunchVy * tAir - 0.5 * gravity * tAir * tAir
                     let curVy = wallJumpLaunchVy - gravity * tAir
                     velocity = CGVector(dx: wallJumpLaunchVx, dy: curVy)
@@ -1588,7 +1857,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                             atX: footCenter.x,
                             previousY: prevY,
                             currentY: footCenter.y,
-                            halfFootWidth: windowHeight * 0.28
+                            halfFootWidth: windowHeight * 0.28,
+                            onDisplayID: screen.displayID
                         ) {
                             facingRight = !wallJumpOnRightWall
                             fallPitchAngle = 0
@@ -1598,6 +1868,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                         if footCenter.y <= floorY {
                             let fallbackFloor = Surface(
                                 id: "wall-jump-floor",
+                                displayID: screen.displayID,
                                 windowID: nil,
                                 ownerPID: nil,
                                 ownerName: "Desktop",
@@ -1635,15 +1906,15 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                    let tk = nextState.clipKey,
                    arrived != tk {
                     let nextBridgeName: String?
-                    if let direct = ClipStore.shared.transitionClipName(from: arrived, to: tk, skin: currentSkin) {
+                    if let direct = ClipStore.shared.transitionClipName(from: arrived, to: tk, packID: currentPackID) {
                         nextBridgeName = direct
                     } else if arrived == ClipSlot.idle.rawValue && tk == ClipSlot.run.rawValue {
-                        nextBridgeName = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, skin: currentSkin)
+                        nextBridgeName = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID)
                     } else {
                         nextBridgeName = nil
                     }
                     if let bridge = nextBridgeName,
-                       let bridgeDur = ClipStore.shared.duration(named: bridge, skin: currentSkin) {
+                       let bridgeDur = ClipStore.shared.duration(named: bridge, packID: currentPackID) {
                         var nextMoveDir: CGFloat = 0
                         var nextV0: CGFloat = 0
                         var nextV1: CGFloat = 0
@@ -1654,7 +1925,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                             nextV1 = toLoco.speed
                         } else if let toLoco = locomotionMetrics(for: nextState) {
                             facingRight = toLoco.direction > 0
-                            if ClipStore.shared.rootMotionCurve(named: bridge, skin: currentSkin) != nil {
+                            if ClipStore.shared.rootMotionCurve(named: bridge, packID: currentPackID) != nil {
                                 nextMoveDir = toLoco.direction
                             }
                         } else if arrived == ClipSlot.idle.rawValue, let f = desiredFacingRight(for: nextState) {
@@ -1676,9 +1947,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 // If `run_to_walk` just finished right near a wall, chain directly at its exact 98% walk-frame-0 seam
                 // straight into `turn.mov` instead of walking into the wall mid-stride!
                 if clipName == "run_to_walk",
-                   case .walk(let walkDir, let walkRem, _, _, let thenSleep) = nextState,
-                   thenSleep == 0,
-                   ClipStore.shared.url(for: .turn, skin: currentSkin) != nil,
+                   case .walk(let walkDir, let walkRem, _, _, let thenSleep, let jumpSurfID, _) = nextState,
+                   thenSleep == 0 && jumpSurfID == nil,
+                   ClipStore.shared.url(for: .turn, packID: currentPackID) != nil,
                    remainingDistanceAhead(direction: walkDir) <= 90 * sizeScale {
                     beginWallBumpTurn(
                         fromDirection: walkDir,
@@ -1703,7 +1974,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     facingRight = f
                 }
                 let nextKey = nextState.clipKey
-                let isDirectShift = (nextKey == ClipSlot.ipad.rawValue) || (arrivedKey != nextKey && nextKey != nil)
+                let startsPixelLockedFromIdle = (arrivedKey == ClipSlot.idle.rawValue && (nextKey == ClipSlot.jumpUp.rawValue || nextKey == ClipSlot.jumpDown.rawValue))
+                let isDirectShift = !startsPixelLockedFromIdle && ((nextKey == ClipSlot.ipad.rawValue) || (arrivedKey != nextKey && nextKey != nil))
                 nextCrossfadeDuration = isDirectShift ? 0.24 : 0.05
                 state = nextState
             } else {
@@ -1731,7 +2003,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case .fall:
             // Exact Newtonian parabolic projectile motion via Velocity-Verlet midpoint integration:
             // constant horizontal momentum in free-fall (zero artificial horizontal syrup brake!)
-            // and clean gravitational acceleration `g` along Y.
+            // and clean gravitational acceleration `g` along Y — strictly bounded to `activeScreen`.
+            let screen = activeScreen
+            let vf = screen.visibleFrame
+            let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
+
             let prevY = footCenter.y
             let prevVy = velocity.dy
             let dtF = CGFloat(dt)
@@ -1741,13 +2017,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             footCenter.y += 0.5 * (prevVy + velocity.dy) * dtF
             fallPeakY = max(fallPeakY, footCenter.y)
 
-            let screen = tracker.screen(containing: footCenter)
-            let vf = screen.visibleFrame
-            let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
             let canWallClimb = wallClimbCooldown <= 0
-                && ClipStore.shared.url(for: .wallClimb, skin: currentSkin) != nil
+                && currentPack.manifest.capabilities.wallClimb
+                && ClipStore.shared.url(for: .wallClimb, packID: currentPackID) != nil
 
-            // Catch vertical screen edges with claws instead of bouncing like a rubber ball!
+            // Catch vertical screen edges with claws instead of bouncing like a rubber ball or leaking into neighbor monitor!
             let edgeCatchInset = canWallClimb ? (windowWidth * 0.24) : (windowWidth * 0.44)
             let hitLeftWall = footCenter.x <= vf.minX + edgeCatchInset && velocity.dx < -25
             let hitRightWall = footCenter.x >= vf.maxX - edgeCatchInset && velocity.dx > 25
@@ -1771,7 +2045,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     velocity.dx = 0
                 }
             } else if wallClimbCooldown <= 0 {
-                // Keep safely inside horizontal bounds only when drifting toward an edge (never snap during wall dismount hop!)
+                // Keep safely inside horizontal bounds when drifting toward an edge (never snap during wall dismount hop!)
                 let wallMargin = windowWidth * 0.44
                 if footCenter.x < vf.minX + wallMargin && velocity.dx <= 0 {
                     footCenter.x = vf.minX + wallMargin
@@ -1779,6 +2053,16 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 } else if footCenter.x > vf.maxX - wallMargin && velocity.dx >= 0 {
                     footCenter.x = vf.maxX - wallMargin
                     velocity.dx = 0
+                }
+            } else {
+                // Even during wall-dismount cooldown, strictly guard against crossing the physical bezel into another monitor!
+                let bezelGuard = windowWidth * 0.16
+                if footCenter.x < vf.minX + bezelGuard {
+                    footCenter.x = vf.minX + bezelGuard
+                    if velocity.dx < 0 { velocity.dx = 0 }
+                } else if footCenter.x > vf.maxX - bezelGuard {
+                    footCenter.x = vf.maxX - bezelGuard
+                    if velocity.dx > 0 { velocity.dx = 0 }
                 }
             }
 
@@ -1810,7 +2094,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     atX: footCenter.x,
                     previousY: prevY,
                     currentY: footCenter.y,
-                    halfFootWidth: windowHeight * 0.28
+                    halfFootWidth: windowHeight * 0.28,
+                    onDisplayID: screen.displayID,
+                    ignoringSurfaceID: ignoredLandingSurfaceID,
+                    ignoringWindowID: ignoredLandingWindowID
                ) {
                 land(on: landed)
                 return
@@ -1819,6 +2106,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if footCenter.y < floorY {
                 let fallbackFloor = Surface(
                     id: "safety-floor",
+                    displayID: screen.displayID,
                     windowID: nil,
                     ownerPID: nil,
                     ownerName: "Desktop",
@@ -1830,6 +2118,203 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 land(on: fallbackFloor)
             }
 
+        case .jumpUpTakeoff(let jElapsed, let jDur, let target, let targetX, let thenPerch):
+            currentSpeedX = 0
+            if abs(targetX - footCenter.x) > 12 {
+                facingRight = targetX >= footCenter.x
+            }
+            let live = canvasView.activeVideoPlaybackTime(forClip: ClipSlot.jumpUp.rawValue)
+            let hasVideo = ClipStore.shared.url(for: .jumpUp, packID: currentPackID) != nil
+            let t = live?.time ?? (hasVideo ? 0.0 : jElapsed)
+            let dur = max(0.05, live?.duration ?? jDur)
+            let u = CGFloat(min(1.0, max(0.0, t / dur)))
+            if jElapsed == 0 {
+                jumpUpTakeoffBaseY = footCenter.y
+            }
+            // During the final explosive push-off (u = 0.76..1.00), begin lifting off the floor cleanly
+            if u > 0.76 {
+                let liftU = (u - 0.76) / 0.24
+                let smoothLift = liftU * liftU
+                footCenter.y = jumpUpTakeoffBaseY + 26.0 * sizeScale * smoothLift
+            }
+            let nextElapsed = jElapsed + dt
+            let reachedEnd = (live != nil)
+                ? (live!.time >= live!.duration - 0.018 || nextElapsed >= jDur + 0.45)
+                : (nextElapsed >= jDur)
+            if reachedEnd {
+                let liveTarget = tracker.surfaces.first(where: { $0.id == target.id && $0.kind == .appWindow }) ?? target
+                let liveTargetX = min(liveTarget.maxX - 24, max(liveTarget.minX + 24, targetX))
+                let screen = activeScreen
+                let dy = max(32.0 * sizeScale, liveTarget.topY - footCenter.y)
+                let headroom = max(24.0 * sizeScale, screen.visibleFrame.maxY - 28.0 * sizeScale - liveTarget.topY)
+                let apexClear = min(56.0 * sizeScale, max(24.0 * sizeScale, headroom * 0.48))
+                let vy0 = sqrt(2.0 * gravity * (dy + apexClear))
+                let tUp = vy0 / gravity
+                let tDown = sqrt(2.0 * apexClear / gravity)
+                let tTotal = max(0.22, tUp + tDown)
+                let vx0 = max(-980.0 * sizeScale, min(980.0 * sizeScale, (liveTargetX - footCenter.x) / tTotal))
+
+                attachedSurface = nil
+                attachedWindowLastRect = nil
+                velocity = CGVector(dx: vx0, dy: vy0)
+                fallPeakY = liveTarget.topY + apexClear
+                fallPitchAngle = 0
+                canvasView.spawnDustPuff(movingRight: !facingRight)
+                nextCrossfadeDuration = 0.04
+                state = .jumpUpAir(target: liveTarget, targetX: liveTargetX, thenPerch: thenPerch)
+            } else {
+                state = .jumpUpTakeoff(elapsed: nextElapsed, duration: jDur, target: target, targetX: targetX, thenPerch: thenPerch)
+            }
+
+        case .jumpUpAir(let target, let targetX, let thenPerch):
+            let screen = activeScreen
+            let vf = screen.visibleFrame
+            let prevY = footCenter.y
+            let prevVy = velocity.dy
+            let dtF = CGFloat(dt)
+            velocity.dy -= gravity * dtF
+            let edgeMargin = windowWidth * 0.36
+            footCenter.x = min(vf.maxX - edgeMargin, max(vf.minX + edgeMargin, footCenter.x + velocity.dx * dtF))
+            footCenter.y += 0.5 * (prevVy + velocity.dy) * dtF
+            fallPeakY = max(fallPeakY, footCenter.y)
+
+            let ceilingY = vf.maxY - windowHeight * 0.72
+            if footCenter.y > ceilingY {
+                footCenter.y = ceilingY
+                if velocity.dy > 0 { velocity.dy = 0 }
+            }
+            if velocity.dx > 20 { facingRight = true }
+            if velocity.dx < -20 { facingRight = false }
+
+            // Gentle upward tilt while rising in `jump_up.png`, leveling smoothly to 0° in `fall.png` for touchdown
+            let targetPitch: CGFloat
+            if velocity.dy > 40 * sizeScale {
+                let mag = min(0.16, (velocity.dy / max(450 * sizeScale, abs(velocity.dx) + 250 * sizeScale)) * 0.14)
+                targetPitch = facingRight ? mag : -mag
+            } else {
+                targetPitch = 0.0
+            }
+            fallPitchAngle += (targetPitch - fallPitchAngle) * min(1.0, dtF * 14.0)
+
+            // Refresh live target window frame in case user nudged the window mid-leap
+            let liveTarget: Surface? = {
+                if let winID = target.windowID, let rect = tracker.liveWindowFrame(windowID: winID) {
+                    return Surface(
+                        id: target.id,
+                        displayID: screen.displayID,
+                        windowID: winID,
+                        ownerPID: target.ownerPID,
+                        ownerName: target.ownerName,
+                        topY: rect.maxY,
+                        minX: max(vf.minX + 6, rect.minX + 14),
+                        maxX: min(vf.maxX - 6, rect.maxX - 14),
+                        kind: .appWindow
+                    )
+                }
+                return tracker.surfaces.first(where: { $0.id == target.id && $0.displayID == screen.displayID && $0.kind == .appWindow })
+            }()
+
+            if velocity.dy <= 0 {
+                if let lt = liveTarget,
+                   footCenter.x >= lt.minX - 24 && footCenter.x <= lt.maxX + 24,
+                   prevY >= lt.topY - 10 && footCenter.y <= lt.topY + 8 {
+                    footCenter.x = min(lt.maxX - 16, max(lt.minX + 16, footCenter.x))
+                    pendingPerchAfterLanding = thenPerch
+                    fallPitchAngle = 0
+                    land(on: lt, forceSoftTier: true)
+                    return
+                }
+                // Fallback if target window vanished mid-jump: fall onto any lower surface / desktop floor on activeScreen
+                if let landed = tracker.landingSurface(
+                    atX: footCenter.x,
+                    previousY: prevY,
+                    currentY: footCenter.y,
+                    halfFootWidth: windowHeight * 0.28,
+                    onDisplayID: screen.displayID
+                ) {
+                    pendingPerchAfterLanding = (landed.kind == .appWindow && thenPerch)
+                    fallPitchAngle = 0
+                    land(on: landed)
+                    return
+                }
+                let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
+                if footCenter.y < floorY {
+                    let fallbackFloor = Surface(
+                        id: "jump-fallback-floor",
+                        displayID: screen.displayID,
+                        windowID: nil,
+                        ownerPID: nil,
+                        ownerName: "Desktop",
+                        topY: floorY,
+                        minX: vf.minX,
+                        maxX: vf.maxX,
+                        kind: .screenFloor
+                    )
+                    pendingPerchAfterLanding = false
+                    fallPitchAngle = 0
+                    land(on: fallbackFloor)
+                    return
+                }
+            }
+            state = .jumpUpAir(target: liveTarget ?? target, targetX: targetX, thenPerch: thenPerch)
+
+        case .jumpDownTakeoff(let jElapsed, let jDur, let departingID, let departingWinID, let dir, let thenPerchOnLanding):
+            currentSpeedX = 0
+            facingRight = dir > 0
+            let live = canvasView.activeVideoPlaybackTime(forClip: ClipSlot.jumpDown.rawValue)
+            let hasVideo = ClipStore.shared.url(for: .jumpDown, packID: currentPackID) != nil
+            let t = live?.time ?? (hasVideo ? 0.0 : jElapsed)
+            let dur = max(0.05, live?.duration ?? jDur)
+            let u = CGFloat(min(1.0, max(0.0, t / dur)))
+            if jElapsed == 0 {
+                jumpDownTakeoffBase = footCenter
+                jumpDownDustSpawned = false
+            }
+            // During the forward push-off phase (u = 0.66..1.00), smoothly glide forward & downward off the ledge
+            // so `jump_down.mov -> fall.png` has zero frozen pause and zero upward hop!
+            if u > 0.66 {
+                let p = min(1.0, max(0.0, (u - 0.66) / 0.34))
+                let sm = p * p * (3.0 - 2.0 * p)
+                let screen = activeScreen
+                let vf = screen.visibleFrame
+                let edgeMargin = windowWidth * 0.44
+                let rawX = jumpDownTakeoffBase.x + dir * 26.0 * sizeScale * sm
+                footCenter.x = min(vf.maxX - edgeMargin, max(vf.minX + edgeMargin, rawX))
+                footCenter.y = jumpDownTakeoffBase.y - 10.0 * sizeScale * sm
+                if !jumpDownDustSpawned && u >= 0.72 {
+                    jumpDownDustSpawned = true
+                    canvasView.spawnDustPuff(movingRight: !facingRight)
+                }
+            }
+            let nextElapsed = jElapsed + dt
+            let reachedEnd = (live != nil)
+                ? (live!.time >= live!.duration - 0.018 || nextElapsed >= jDur + 0.45)
+                : (nextElapsed >= jDur)
+            if reachedEnd {
+                attachedSurface = nil
+                attachedWindowLastRect = nil
+                windowOccludedScanStreak = 0
+                ignoredLandingSurfaceID = departingID
+                ignoredLandingWindowID = departingWinID
+                ignoredLandingTimer = 0.38
+                pendingPerchAfterLanding = thenPerchOnLanding
+                fallPeakY = jumpDownTakeoffBase.y
+                fallPitchAngle = 0
+                isSteepDiving = false
+                velocity = CGVector(dx: dir * 135.0 * sizeScale, dy: -35.0 * sizeScale)
+                nextCrossfadeDuration = 0.04
+                state = .fall
+            } else {
+                state = .jumpDownTakeoff(
+                    elapsed: nextElapsed,
+                    duration: jDur,
+                    departingSurfaceID: departingID,
+                    departingWindowID: departingWinID,
+                    horizontalDir: dir,
+                    thenPerchOnLanding: thenPerchOnLanding
+                )
+            }
+
         case .wallClimb(let onRightWall, let climbElapsed, var slideVy):
             // Real head-down feline vertical screen-edge climb:
             // High up on the screen edge, Zhumi scrambles briskly downward (`~175 pt/s`, matched to 1.95s 60fps
@@ -1837,7 +2322,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             // she stops crawling, anchors her hind claws, reaches her front paws far downward, elongates her
             // spine, and pushes off the wall in a true feline jump (`wall_climb_to_fall -> fall -> land`)!
             let dtF = CGFloat(dt)
-            let screen = tracker.screen(containing: footCenter)
+            let screen = activeScreen
             let vf = screen.visibleFrame
             let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
 
@@ -1866,7 +2351,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             let hasHighJumpOff = ClipStore.shared.transitionClipName(
                 from: ClipSlot.wallClimb.rawValue,
                 to: ClipSlot.fall.rawValue,
-                skin: currentSkin
+                packID: currentPackID
             ) != nil
             if hasHighJumpOff {
                 let jumpTriggerHeight = min(380.0 * sizeScale, vf.height * 0.45)
@@ -1928,12 +2413,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             } else {
                 slideVx = 0
             }
-            if tier == .dive {
-                if footCenter.x < b.minX {
-                    footCenter.x += (b.minX - footCenter.x) * min(1.0, CGFloat(dt) * 5.0)
-                } else if footCenter.x > b.maxX {
-                    footCenter.x += (b.maxX - footCenter.x) * min(1.0, CGFloat(dt) * 5.0)
-                }
+            if footCenter.x < b.minX {
+                footCenter.x += (b.minX - footCenter.x) * min(1.0, CGFloat(dt) * 6.0)
+            } else if footCenter.x > b.maxX {
+                footCenter.x += (b.maxX - footCenter.x) * min(1.0, CGFloat(dt) * 6.0)
             }
 
             let nextElapsed = landElapsed + dt
@@ -1944,8 +2427,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 landReachedEnd = nextElapsed >= landDuration
             }
             if landReachedEnd {
-                if attachedSurface?.kind == .appWindow && Double.random(in: 0...1) < 0.65 {
-                    enterState(.perch(remaining: TimeInterval.random(in: 8...18), phase: 0))
+                let shouldPerch = pendingPerchAfterLanding || (attachedSurface?.kind == .appWindow && Double.random(in: 0...1) < 0.72)
+                pendingPerchAfterLanding = false
+                if attachedSurface?.kind == .appWindow && shouldPerch {
+                    enterState(.perch(remaining: TimeInterval.random(in: 12...26), phase: 0))
                 } else {
                     enterState(.idle(remaining: TimeInterval.random(in: 2.0...4.5)))
                 }
@@ -1963,7 +2448,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         seamLocked: Bool = false
     ) {
         currentSpeedX = 0
-        if let clipDur = ClipStore.shared.duration(for: .turn, skin: currentSkin) {
+        if let clipDur = ClipStore.shared.duration(for: .turn, packID: currentPackID) {
             facingRight = fromDirection > 0
             if hardImpact {
                 canvasView.spawnDustPuff(movingRight: toDirection > 0)
@@ -1995,24 +2480,20 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if nextX < leftBound || nextX > rightBound {
                 let hopChance = isRunning ? 0.36 : 0.22
                 // Only leap off a window ledge when there is actual open screen room past the window corner
-                let screen = tracker.screen(containing: footCenter)
+                let screen = activeScreen
                 let screenEdgePad = windowWidth * 0.46 + 4.0
                 let hasScreenRoom = (dir > 0)
                     ? (footCenter.x < screen.visibleFrame.maxX - screenEdgePad - 24)
                     : (footCenter.x > screen.visibleFrame.minX + screenEdgePad + 24)
 
-                if surf.kind != .screenFloor && !chaseCursorEnabled && hasScreenRoom && Double.random(in: 0...1) < hopChance {
-                    footCenter.x = nextX
-                    attachedSurface = nil
-                    attachedWindowLastRect = nil
-                    velocity = CGVector(
-                        dx: dir * (isRunning ? 260 : 155) * sizeScale,
-                        dy: (isRunning ? 325 : 235) * sizeScale
-                    )
+                // Only leap off a window ledge when walking cleanly (never mid-run or mid-transition)
+                // and ALWAYS use the real feline `walk_to_idle -> jump_down -> fall` sequence!
+                let canGracefulEdgeJump: Bool
+                if case .walk = state { canGracefulEdgeJump = (surf.kind == .appWindow) } else { canGracefulEdgeJump = false }
+                if canGracefulEdgeJump && !chaseCursorEnabled && hasScreenRoom && Double.random(in: 0...1) < hopChance {
+                    footCenter.x = min(max(nextX, leftBound), rightBound)
                     currentSpeedX = 0
-                    fallPeakY = footCenter.y
-                    fallPitchAngle = 0
-                    state = .fall
+                    beginJumpDownFromWindow(preferredDir: dir)
                     return .leapedOff
                 } else {
                     let newDir = -dir
@@ -2037,17 +2518,19 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     private func resolveAvailableLandingTier(_ desired: LandingTier) -> LandingTier {
-        if ClipStore.shared.url(named: desired.rawValue, skin: currentSkin) != nil {
+        if ClipStore.shared.url(named: desired.rawValue, packID: currentPackID) != nil {
             return desired
         }
         return .medium
     }
 
-    private func land(on surface: Surface) {
+    private func land(on surface: Surface, forceSoftTier: Bool = false) {
         let impactSpeed = abs(velocity.dy)
         let dropHeight = max(0, fallPeakY - surface.topY) / max(0.5, sizeScale)
         let rawTier: LandingTier
-        if isSteepDiving && ClipStore.shared.url(named: LandingTier.dive.rawValue, skin: currentSkin) != nil {
+        if forceSoftTier {
+            rawTier = .soft
+        } else if isSteepDiving && ClipStore.shared.url(named: LandingTier.dive.rawValue, packID: currentPackID) != nil {
             rawTier = .dive
         } else if dropHeight < 180 {
             rawTier = .soft
@@ -2059,13 +2542,20 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         isSteepDiving = false
         let tier = resolveAvailableLandingTier(rawTier)
 
-        let slideMult: CGFloat = (tier == .dive) ? 0.16 : (tier == .high ? 0.42 : (tier == .medium ? 0.34 : 0.22))
+        let slideMult: CGFloat = forceSoftTier ? 0.10 : ((tier == .dive) ? 0.16 : (tier == .high ? 0.42 : (tier == .medium ? 0.34 : 0.22)))
         let slideVx = velocity.dx * slideMult
         footCenter.y = surface.topY
         velocity = .zero
         currentSpeedX = 0
+        let enteredNewWindow = (surface.kind == .appWindow && attachedSurface?.windowID != surface.windowID)
         attachedSurface = surface
         attachedWindowLastRect = surface.windowID.flatMap { tracker.liveWindowFrame(windowID: $0) }
+        if enteredNewWindow {
+            windowStayElapsed = 0
+            windowStayTarget = TimeInterval.random(in: 24...52)
+        } else if surface.kind != .appWindow {
+            windowStayElapsed = 0
+        }
 
         let crouchIntensity: CGFloat
         switch tier {
@@ -2075,7 +2565,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case .dive:   crouchIntensity = 0.095
         }
         let landDuration: TimeInterval
-        if let clipDur = ClipStore.shared.duration(named: tier.rawValue, skin: currentSkin) {
+        if let clipDur = ClipStore.shared.duration(named: tier.rawValue, packID: currentPackID) {
             landDuration = min(3.2, max(0.55, clipDur))
         } else {
             landDuration = min(0.68, max(0.38, 0.34 + Double(impactSpeed) / 3600.0))
@@ -2090,18 +2580,18 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             canvasView.spawnDustPuff(movingRight: !facingRight)
         }
         if tier == .high && impactSpeed > 520 {
-            SoundPlayer.shared.playMeow(volume: 0.46, minCooldown: 3.0)
+            SoundPlayer.shared.playVoice(for: currentPack, volume: 0.46, minCooldown: 3.0)
         }
 
         enterState(.landing(elapsed: 0, duration: landDuration, slideVx: slideVx, tier: tier), urgent: true)
     }
 
-    /// Natural feline homeostatic + crepuscular autonomous behavior selector:
-    /// - ~60–75% peaceful napping (1.5–3.5 min per nap, longer midday & late-night)
-    /// - Organic behavior chains (wake -> sit/groom/belly -> short patrol -> groom -> nap)
-    /// - Rare bursty zoomies primarily during dawn/dusk crepuscular hours when well-rested
+    /// Homeostatic + circadian autonomous behavior selector driven by the active Pet Pack's manifest.
     private func chooseNextAutonomousBehavior() {
-        let phase = CircadianPhase.current()
+        let behavior = currentPack.manifest.behavior
+        let caps = currentPack.manifest.capabilities
+        let w = behavior.weights
+        let phase = CircadianPhase.current(for: behavior)
         let onWindow = attachedSurface?.kind == .appWindow
         let wideRunway = (attachedSurface?.width ?? 600) >= 340 * sizeScale
 
@@ -2119,30 +2609,63 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         default:                 ritualBonus = 0.0
         }
         let sleepAllowed = (lastAutonomousActivity != .slept)
-        let sleepProb = max(0.0, min(0.90, (0.64 - energy) * 1.15 + phaseSleepBias + ritualBonus))
+        let sleepProb = max(0.0, min(0.90, (0.64 - energy) * 1.15 + phaseSleepBias + behavior.sleepPressureBias + ritualBonus))
 
-        if sleepAllowed && Double.random(in: 0...1) < sleepProb {
-            beginCornerNap(duration: TimeInterval.random(in: phase.sleepDurationRange))
+        // 0. Autonomous return to desktop floor after spending natural time on an app window
+        if onWindow && windowStayElapsed >= windowStayTarget {
+            beginJumpDownFromWindow()
             return
         }
 
-        // 2. Awake behavior weights driven by energy, feline behavior chains, surface, and crepuscular clock
-        let wIdle: Double = 0.18
-        var wPerch: Double = onWindow ? 0.30 : 0.0
+        if sleepAllowed && Double.random(in: 0...1) < sleepProb {
+            if onWindow && windowStayElapsed >= 16.0 && Double.random(in: 0...1) < 0.55 {
+                beginJumpDownFromWindow()
+                return
+            }
+            beginCornerNap(duration: TimeInterval.random(in: phase.sleepDurationRange(for: behavior)))
+            return
+        }
+
+        // 2. Awake behavior weights driven by manifest weights, capabilities, energy, and circadian clock
+        let wIdle: Double = max(0.05, w.idle)
+        var wPerch: Double = (onWindow && caps.windowPerch) ? w.perch : 0.0
         if lastAutonomousActivity == .perched { wPerch *= 0.35 }
 
+        let wJumpDown: Double = (onWindow && windowStayElapsed >= 12.0)
+            ? (lastAutonomousActivity == .perched ? 0.26 : 0.14)
+            : 0.0
+
+        let jumpableWindows: [Surface] = (!onWindow && effectiveAllowWindowPerching && energy > 0.28 && phase != .lateNight)
+            ? tracker.jumpableWindowSurfaces(from: footCenter, on: activeScreen, minWidth: 165 * sizeScale, maxTopMargin: 60 * sizeScale)
+            : []
+        let wJumpUp: Double
+        if !jumpableWindows.isEmpty {
+            let baseJump = (phase == .crepuscular) ? w.jumpUpActive : w.jumpUpDefault
+            wJumpUp = (lastAutonomousActivity == .perched) ? min(0.08, baseJump) : baseJump
+        } else {
+            wJumpUp = 0.0
+        }
+
         let wGroom: Double
-        switch lastAutonomousActivity {
-        case .slept, .patrolled: wGroom = 0.30
-        case .groomed:           wGroom = 0.05
-        default:                 wGroom = 0.18
+        if caps.groom {
+            switch lastAutonomousActivity {
+            case .slept, .patrolled: wGroom = w.groom * 1.65
+            case .groomed:           wGroom = w.groom * 0.28
+            default:                 wGroom = w.groom
+            }
+        } else {
+            wGroom = 0.0
         }
 
         let wBelly: Double
-        switch lastAutonomousActivity {
-        case .slept, .groomed: wBelly = 0.20
-        case .bellied:         wBelly = 0.04
-        default:               wBelly = 0.12
+        if caps.belly {
+            switch lastAutonomousActivity {
+            case .slept, .groomed: wBelly = w.belly * 1.65
+            case .bellied:         wBelly = w.belly * 0.33
+            default:               wBelly = w.belly
+            }
+        } else {
+            wBelly = 0.0
         }
 
         let walkClockMult: Double
@@ -2151,27 +2674,28 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case .midday:      walkClockMult = 0.90
         case .lateNight:   walkClockMult = 0.50
         }
-        var wWalk: Double = (energy > 0.38 ? 0.28 : 0.08) * walkClockMult
+        var wWalk: Double = (energy > 0.38 ? w.walk : w.walk * 0.28) * walkClockMult
         if lastAutonomousActivity == .patrolled { wWalk *= 0.30 }
 
         var wRun: Double = 0.0
         if wideRunway && energy > 0.64 && lastAutonomousActivity != .patrolled {
             switch phase {
-            case .crepuscular: wRun = 0.14
-            case .midday:      wRun = 0.03
-            case .lateNight:   wRun = 0.01
+            case .crepuscular: wRun = w.runActive
+            case .midday:      wRun = w.runMidday
+            case .lateNight:   wRun = w.runLateNight
             }
         }
 
         var wIpad: Double = 0.0
         if !onWindow,
-           ClipStore.shared.url(for: .ipad, skin: currentSkin) != nil,
+           caps.tablet,
+           ClipStore.shared.url(for: .ipad, packID: currentPackID) != nil,
            lastAutonomousActivity != .watchedTablet,
            phase != .lateNight {
-            wIpad = (phase == .crepuscular) ? 0.14 : 0.10
+            wIpad = (phase == .crepuscular) ? w.tabletActive : w.tabletDefault
         }
 
-        let totalWeight = wIdle + wPerch + wGroom + wBelly + wWalk + wRun + wIpad
+        let totalWeight = wIdle + wPerch + wJumpDown + wJumpUp + wGroom + wBelly + wWalk + wRun + wIpad
         var roll = Double.random(in: 0..<totalWeight)
 
         if roll < wPerch {
@@ -2179,6 +2703,18 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             return
         }
         roll -= wPerch
+
+        if roll < wJumpDown {
+            beginJumpDownFromWindow()
+            return
+        }
+        roll -= wJumpDown
+
+        if roll < wJumpUp, let chosenWin = jumpableWindows.randomElement() {
+            beginJumpUpToSurface(chosenWin, thenPerch: true)
+            return
+        }
+        roll -= wJumpUp
 
         if roll < wGroom {
             enterState(.groom(remaining: TimeInterval.random(in: 10...17), phase: 0, variant: pickNaturalGroomVariant()))
@@ -2245,8 +2781,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         guard !isGhostActive else { return }
         // In video mode Zhumi's curled tail is asymmetric — instant 1-frame horizontal mirror flips
         // on mouse crossings look like a flicker; keep gentle sprite mouse-tracking for sprite skins only.
-        if ClipStore.shared.url(for: .idle, skin: currentSkin) != nil { return }
+        if ClipStore.shared.url(for: .idle, packID: currentPackID) != nil { return }
         let mouse = NSEvent.mouseLocation
+        guard activeScreen.frame.contains(mouse) else { return }
         let dx = mouse.x - footCenter.x
         let dy = mouse.y - (footCenter.y + windowHeight * 0.45)
         let dist = hypot(dx, dy)
@@ -2261,44 +2798,52 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         switch state {
         case .idle:
             return blinkDurationLeft > 0 ? .blink : .idle
-        case .walk(_, _, let phase, _, _):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.walkCycle, fallback: .walk1, for: currentSkin)
+        case .walk(_, _, let phase, _, _, _, _):
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.walkCycle, fallback: .walk1, for: currentPackID)
             return frames[Int(phase * 6.8) % frames.count]
         case .run(_, _, let phase, _):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.runCycle, fallback: .run1, for: currentSkin)
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.runCycle, fallback: .run1, for: currentPackID)
             return frames[Int(phase * 12.0) % frames.count]
         case .turn:
-            return SpriteStore.shared.availableFrames(from: [.walk1], fallback: .idle, for: currentSkin).first ?? .idle
+            return SpriteStore.shared.availableFrames(from: [.walk1], fallback: .idle, for: currentPackID).first ?? .idle
         case .perch(_, let phase):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.perchCycle, fallback: .perch, for: currentSkin)
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.perchCycle, fallback: .perch, for: currentPackID)
             return frames[Int(phase * 1.15) % frames.count]
         case .happy, .meow:
             return .happy
         case .groom(_, let phase, _):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.groomCycle, fallback: .groom, for: currentSkin)
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.groomCycle, fallback: .groom, for: currentPackID)
             return frames[Int(phase * 2.4) % frames.count]
         case .ipad:
             return .idle
         case .belly(_, let phase):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.bellyCycle, fallback: .belly, for: currentSkin)
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.bellyCycle, fallback: .belly, for: currentPackID)
             return frames[Int(phase * 2.1) % frames.count]
         case .sleep:
             return .sleep
         case .drag(let phase):
-            let frames = SpriteStore.shared.availableFrames(from: PetPose.dragCycle, fallback: .drag, for: currentSkin)
+            let frames = SpriteStore.shared.availableFrames(from: PetPose.dragCycle, fallback: .drag, for: currentPackID)
             return frames[Int(phase * 6.2) % frames.count]
         case .fall:
             if isSteepDiving {
-                return SpriteStore.shared.availableFrames(from: [.fallDive], fallback: .fall, for: currentSkin).first ?? .fall
+                return SpriteStore.shared.availableFrames(from: [.fallDive], fallback: .fall, for: currentPackID).first ?? .fall
             }
+            return .fall
+        case .jumpUpTakeoff:
+            return SpriteStore.shared.availableFrames(from: [.jumpUp], fallback: .fall, for: currentPackID).first ?? .fall
+        case .jumpUpAir:
+            if velocity.dy > 40 * sizeScale {
+                return SpriteStore.shared.availableFrames(from: [.jumpUp], fallback: .fall, for: currentPackID).first ?? .fall
+            }
+            return .fall
+        case .jumpDownTakeoff:
             return .fall
         case .wallClimb:
             return .fall
         case .landing(let landElapsed, let landDuration, _, _):
             let progress = landElapsed / max(0.01, landDuration)
-            // First 58% holds the authentic deep feline crouch absorbing impact; final 42% rises cleanly!
             let desired: PetPose = progress < 0.58 ? .land1 : .land2
-            let available = SpriteStore.shared.availableFrames(from: [desired], fallback: .idle, for: currentSkin)
+            let available = SpriteStore.shared.availableFrames(from: [desired], fallback: .idle, for: currentPackID)
             return available.first ?? .idle
         case .transition:
             return .idle
@@ -2320,107 +2865,64 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
     }
 
-    /// Clips encoded with `--full-height` (1.00h unclipped canvas vs 0.86h ground baseline):
-    /// rendered at `baseScale * 1.16` with `offsetY = -0.070 * spriteH` for exact 1:1 floor alignment & zero paw/tail clipping!
-    private static let fullHeightGroundClips: Set<String> = [
-        "belly_to_idle", "walk_to_run", "run_to_walk",
-        "idle_to_sleep", "sleep_to_idle", "sleep_side_to_idle",
-        "groom_slouch", "idle_to_groom_slouch", "groom_slouch_to_idle"
-    ]
-
     private func visualScaleForClipKey(_ key: String) -> CGFloat {
-        if currentSkin == .default && ClipStore.shared.url(named: key, skin: currentSkin) != nil {
-            switch key {
-            case ClipSlot.walk.rawValue: return 0.94        // Unified head/torso match to idle & run
-            case ClipSlot.sleepSide.rawValue: return 1.00
-            case ClipSlot.groomSlouch.rawValue: return 0.95 // 0.82 * 1.16 (`--full-height` unclipped)
-            case ClipSlot.groomButt.rawValue: return 0.91   // Unified body mass & head match to idle
-            case ClipSlot.ipad.rawValue: return 0.90        // Unified seated head & chest match to idle
-            case ClipSlot.wallClimb.rawValue: return 1.18   // Unified 1.00x cat size on vertical screen wall
-            case ClipSlot.turn.rawValue: return 1.30        // 1.38 * 0.94 (`--pad-full-width` matching walk)
-            default: break
-            }
+        if ClipStore.shared.url(named: key, packID: currentPackID) != nil,
+           let configured = currentPack.manifest.rendering.clipScales[key] {
+            return CGFloat(configured)
         }
-        return poseForClipKey(key).visualScale(for: currentSkin)
+        return poseForClipKey(key).visualScale(for: currentPack)
+    }
+
+    private func normalizedClipProgress(clipName: String, fallbackElapsed: TimeInterval, fallbackDuration: TimeInterval) -> CGFloat {
+        let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
+        let hasVideo = ClipStore.shared.url(named: clipName, packID: currentPackID) != nil
+        let t = live?.time ?? (hasVideo ? 0.0 : fallbackElapsed)
+        let dur = max(0.01, live?.duration ?? fallbackDuration)
+        return CGFloat(min(1.0, max(0.0, t / dur)))
     }
 
     private func targetVisualScaleForState(pose: PetPose) -> CGFloat {
-        if case .landing(_, let landDuration, _, let tier) = state,
-           ClipStore.shared.url(named: tier.rawValue, skin: currentSkin) != nil {
+        let rc = currentPack.manifest.rendering
+        if case .landing(let landElapsed, let landDuration, _, let tier) = state,
+           ClipStore.shared.url(named: tier.rawValue, packID: currentPackID) != nil {
             let clipName = tier.rawValue
-            let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
-            let t = live?.time ?? 0.0
-            let dur = max(0.01, live?.duration ?? landDuration)
-            let u = CGFloat(min(1.0, max(0.0, t / dur)))
-            let smooth = u * u * (3.0 - 2.0 * u)
-            // Exact anatomical size lock across ALL 4 unclipped full-height landing clips -> canonical `idle` (1.00x):
-            if tier == .dive {
-                // `land_dive` counter-scales 1.28 -> 1.22 to cancel Flow's slight zoom-in (constant real cat size!)
-                return 1.28 + (1.22 - 1.28) * smooth
-            } else {
-                // `land_soft`/`land`/`land_high` stay virtually flat (1.14 -> 1.16) matching `fall(1.14)` -> `idle(1.00)`!
-                return 1.14 + (1.16 - 1.14) * smooth
+            let u = normalizedClipProgress(clipName: clipName, fallbackElapsed: landElapsed, fallbackDuration: landDuration)
+            if let curved = rc.evalScaleCurve(for: clipName, at: u) {
+                return curved
             }
+            return visualScaleForClipKey(clipName)
         }
         if case .transition(let clipName, let transElapsed, let transDuration, _, _, _, _) = state {
-            // Optional `(s0, s1, winStart, winEnd)` so camera-zoom bridges counter-scale ONLY during the exact
-            // Flow zoom interval (preventing mid-bridge ballooning or sitting inflation!)
-            let curve: (CGFloat, CGFloat, CGFloat, CGFloat)?
-            switch clipName {
-            case "idle_to_groom_butt":
-                // Flow zooms camera in across u=[0.22..0.62], flat before/after -> counter-scale strictly in [0.22..0.62]!
-                curve = (1.38, 0.91, 0.22, 0.62)
-            case "groom_butt_to_idle":
-                // Flow zooms camera out across u=[0.22..0.75], already seated at 0.75..1.00 -> flat 1.38 once seated!
-                curve = (0.91, 1.38, 0.22, 0.75)
-            case "groom_butt_to_sleep_side":
-                curve = (0.91, 1.38, 0.28, 0.90)
-            case "wall_climb_to_fall":
-                // Exact match `wall_climb (1.18 -> 1.24 @ 0.95 zoom)` -> `fall_dive (1.28)`!
-                curve = (1.24, 1.28, 0.0, 1.0)
-            case "belly_to_idle", "sleep_side_to_idle":
-                curve = (1.16, 1.16, 0.0, 1.0)
-            case "walk_to_run":
-                curve = (1.09, 1.16, 0.0, 1.0)
-            case "run_to_walk":
-                curve = (1.16, 1.09, 0.0, 1.0)
-            case "idle_to_sleep", "idle_to_groom_slouch":
-                curve = (1.16, 0.95, 0.0, 1.0)
-            case "sleep_to_idle", "groom_slouch_to_idle":
-                curve = (0.95, 1.16, 0.0, 1.0)
-            default:
-                let parts = clipName.components(separatedBy: "_to_")
-                if parts.count == 2 {
-                    curve = (visualScaleForClipKey(parts[0]), visualScaleForClipKey(parts[1]), 0.0, 1.0)
-                } else {
-                    curve = nil
-                }
+            let u = normalizedClipProgress(clipName: clipName, fallbackElapsed: transElapsed, fallbackDuration: transDuration)
+            if let curved = rc.evalScaleCurve(for: clipName, at: u) {
+                return curved
             }
-            if let (s0, s1, w0, w1) = curve {
-                let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
-                // While `standbyDeck` is staging frame 0 (`live == nil`), hold exact entry scale `s0`
-                let hasVideo = ClipStore.shared.url(named: clipName, skin: currentSkin) != nil
-                let t = live?.time ?? (hasVideo ? 0.0 : transElapsed)
-                let dur = max(0.01, live?.duration ?? transDuration)
-                let u = CGFloat(min(1.0, max(0.0, t / dur)))
-                let v = CGFloat(min(1.0, max(0.0, (u - w0) / max(0.01, w1 - w0))))
-                let smooth = v * v * (3.0 - 2.0 * v)
+            let parts = clipName.components(separatedBy: "_to_")
+            if parts.count == 2 {
+                let s0 = visualScaleForClipKey(parts[0])
+                let s1 = visualScaleForClipKey(parts[1])
+                let smooth = u * u * (3.0 - 2.0 * u)
                 return s0 + (s1 - s0) * smooth
             }
         }
         if case .fall = state {
-            return pose.visualScale(for: currentSkin)
+            return pose.visualScale(for: currentPack)
+        }
+        if case .jumpUpAir = state {
+            return pose.visualScale(for: currentPack)
         }
         if let key = state.clipKey {
             return visualScaleForClipKey(key)
         }
-        return pose.visualScale(for: currentSkin)
+        return pose.visualScale(for: currentPack)
     }
 
     private func renderCurrentFrame(dt: TimeInterval) {
         let pose = currentPoseForRender()
         let videoClipName = state.clipKey
-        let usingVideo = videoClipName.flatMap { ClipStore.shared.url(named: $0, skin: currentSkin) } != nil
+        let usingVideo = videoClipName.flatMap { ClipStore.shared.url(named: $0, packID: currentPackID) } != nil
+        let rc = currentPack.manifest.rendering
+        let spriteH = windowHeight * 0.88
         var scaleX: CGFloat = 1.0
         var scaleY: CGFloat = 1.0
         var rot: CGFloat = 0.0
@@ -2440,7 +2942,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 let breath = sin(elapsed * 2.1) * 0.010
                 scaleY += CGFloat(breath)
             }
-        case .walk(_, _, let phase, _, _):
+        case .walk(_, _, let phase, _, _, _, _):
             if !usingVideo {
                 let glide = sin(phase * 6.8 * .pi / 2.5)
                 offsetY = CGFloat(max(0, glide)) * 0.9 * sizeScale
@@ -2479,7 +2981,6 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 scaleX -= CGFloat(purr) * 0.02
             }
         case .groom:
-            // Multi-frame paw-licking & face-washing animates natively — only gentle subtle breath!
             if !usingVideo {
                 let breath = sin(elapsed * 2.6) * 0.010
                 scaleY += CGFloat(breath)
@@ -2507,62 +3008,85 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             scaleX -= stretch * 0.5
             rot = fallPitchAngle
             if pose == .fallDive {
-                offsetY = 0.025 * (windowHeight * 0.88)
+                offsetY = CGFloat(rc.clipOffsetsY["fall_dive"] ?? 0.025) * spriteH
             } else {
-                offsetY = -0.055 * (windowHeight * 0.88)
+                offsetY = CGFloat(rc.clipOffsetsY["fall"] ?? -0.055) * spriteH
             }
+        case .jumpUpTakeoff(let jElapsed, let jDur, _, _, _):
+            let u = normalizedClipProgress(clipName: ClipSlot.jumpUp.rawValue, fallbackElapsed: jElapsed, fallbackDuration: jDur)
+            let takeoffU = min(1.0, max(0.0, (u - 0.65) / 0.35))
+            if let oy = rc.evalOffsetYCurve(for: ClipSlot.jumpUp.rawValue, at: u) {
+                offsetY = oy * spriteH
+            } else if rc.isFullHeightClip(ClipSlot.jumpUp.rawValue) {
+                offsetY = CGFloat(rc.fullHeightOffsetY) * spriteH
+            }
+            shadowAlpha = Float(1.0 - takeoffU)
+        case .jumpUpAir:
+            rot = fallPitchAngle
+            offsetY = CGFloat(rc.clipOffsetsY["jump_up_air"] ?? -0.055) * spriteH
+            shadowAlpha = 0.0
+        case .jumpDownTakeoff(let jElapsed, let jDur, _, _, _, _):
+            let u = normalizedClipProgress(clipName: ClipSlot.jumpDown.rawValue, fallbackElapsed: jElapsed, fallbackDuration: jDur)
+            let dropU = min(1.0, max(0.0, (u - 0.62) / 0.38))
+            if let oy = rc.evalOffsetYCurve(for: ClipSlot.jumpDown.rawValue, at: u) {
+                offsetY = oy * spriteH
+            } else if rc.isFullHeightClip(ClipSlot.jumpDown.rawValue) {
+                offsetY = CGFloat(rc.fullHeightOffsetY) * spriteH
+            }
+            shadowAlpha = Float(1.0 - dropU)
         case .wallClimb:
             shadowAlpha = 0.0
         case .landing(let landElapsed, let landDuration, _, let tier):
             if usingVideo {
                 let clipName = tier.rawValue
-                let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
-                let t = live?.time ?? 0.0
-                let dur = max(0.01, live?.duration ?? landDuration)
-                let u = CGFloat(min(1.0, max(0.0, t / dur)))
-                let smooth = u * u * (3.0 - 2.0 * u)
-                let spriteH = windowHeight * 0.88
-                if tier == .dive {
-                    offsetY = (0.025 + (-0.052 - 0.025) * smooth) * spriteH
-                } else {
-                    offsetY = (-0.055 + (-0.070 - -0.055) * smooth) * spriteH
+                let u = normalizedClipProgress(clipName: clipName, fallbackElapsed: landElapsed, fallbackDuration: landDuration)
+                if let oy = rc.evalOffsetYCurve(for: clipName, at: u) {
+                    offsetY = oy * spriteH
+                } else if rc.isFullHeightClip(clipName) {
+                    offsetY = CGFloat(rc.fullHeightOffsetY) * spriteH
                 }
                 let shU = min(1.0, max(0.0, (u - 0.05) / 0.30))
                 shadowAlpha = Float(shU * shU * (3.0 - 2.0 * shU))
             } else {
-                // Subtle shock-absorb dip at initial touchdown, smoothly springing back upright
                 let p = CGFloat(min(1.0, landElapsed / max(0.01, landDuration)))
                 let compress = sin(min(1.0, p * 2.2) * .pi) * 0.06
                 scaleX += compress * 0.7
                 scaleY -= compress
             }
         case .transition(let clipName, let transElapsed, let transDuration, _, _, _, _):
-            let spriteH = windowHeight * 0.88
+            let u = normalizedClipProgress(clipName: clipName, fallbackElapsed: transElapsed, fallbackDuration: transDuration)
+            let smooth = u * u * (3.0 - 2.0 * u)
             if clipName == "wall_climb_to_fall" {
-                offsetY = 0.025 * spriteH
                 shadowAlpha = 0.0
-            } else if usingVideo && (clipName == "idle_to_groom_slouch" || clipName == "groom_slouch_to_idle") {
-                let live = canvasView.activeVideoPlaybackTime(forClip: clipName)
-                let t = live?.time ?? 0.0
-                let dur = max(0.01, live?.duration ?? transDuration)
-                let u = CGFloat(min(1.0, max(0.0, t / dur)))
-                let smooth = u * u * (3.0 - 2.0 * u)
-                let oy0: CGFloat = (clipName == "idle_to_groom_slouch") ? -0.070 : -0.035
-                let oy1: CGFloat = (clipName == "idle_to_groom_slouch") ? -0.035 : -0.070
-                offsetY = (oy0 + (oy1 - oy0) * smooth) * spriteH
-            } else if usingVideo && PetEngine.fullHeightGroundClips.contains(clipName) {
-                offsetY = -0.070 * spriteH
+            } else if clipName == "idle_to_perch" {
+                shadowAlpha = Float(1.0 - smooth)
+            } else if clipName == "perch_to_idle" {
+                shadowAlpha = Float(smooth)
             }
-            _ = transElapsed
+            if usingVideo {
+                if let oy = rc.evalOffsetYCurve(for: clipName, at: u) {
+                    offsetY = oy * spriteH
+                } else if let fixedOy = rc.clipOffsetsY[clipName] {
+                    offsetY = CGFloat(fixedOy) * spriteH
+                } else if rc.isFullHeightClip(clipName) {
+                    offsetY = CGFloat(rc.fullHeightOffsetY) * spriteH
+                }
+            }
         case .turn:
             break
         }
         if usingVideo, let key = videoClipName {
-            if key == ClipSlot.groomSlouch.rawValue {
-                offsetY = -0.035 * (windowHeight * 0.88)
-            } else if PetEngine.fullHeightGroundClips.contains(key)
-                && key != "idle_to_groom_slouch" && key != "groom_slouch_to_idle" {
-                offsetY = -0.070 * (windowHeight * 0.88)
+            let hasStateDrivenOffset: Bool
+            switch state {
+            case .transition, .landing, .jumpUpTakeoff, .jumpDownTakeoff: hasStateDrivenOffset = true
+            default: hasStateDrivenOffset = false
+            }
+            if !hasStateDrivenOffset {
+                if let fixedOy = rc.clipOffsetsY[key] {
+                    offsetY = CGFloat(fixedOy) * spriteH
+                } else if rc.isFullHeightClip(key) {
+                    offsetY = CGFloat(rc.fullHeightOffsetY) * spriteH
+                }
             }
         }
 
@@ -2573,16 +3097,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             scaleY -= wave * 1.15
         }
 
-        // Unified anatomical visual scale across every mode & seamless counter-scaling across bridges!
-        // Snap immediately on ANY clip change so the incoming deck renders at its exact scale from frame 0
-        // (PetPanel freezes the outgoing deck at its own scale during crossfade — zero bloat/shrink pop!).
         let targetVisualScale = targetVisualScaleForState(pose: pose)
         let clipChanged = (videoClipName != lastRenderedClipKey)
         lastRenderedClipKey = videoClipName
         if dt > 0 && !clipChanged {
             let snapFast: Bool
             switch state {
-            case .drag, .fall, .wallClimb, .perch, .transition, .landing: snapFast = true
+            case .drag, .fall, .jumpUpTakeoff, .jumpUpAir, .jumpDownTakeoff, .wallClimb, .perch, .transition, .landing: snapFast = true
             default: snapFast = false
             }
             if snapFast {
@@ -2596,43 +3117,43 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         scaleX *= currentVisualScale
         scaleY *= currentVisualScale
 
-        // Unified studio floor baseline (`0.032`) for all ground video clips so transitions like
-        // `idle_to_sleep -> sleep`, `idle_to_belly -> belly`, or `land -> idle` NEVER shift the window vertically!
+        let defaultHang = CGFloat(rc.defaultGroundHang)
         let targetHang: CGFloat
+        var hangSnapFast = false
         if usingVideo {
             switch state {
             case .perch:
-                targetHang = pose.surfaceHangRatio(for: currentSkin)
+                targetHang = pose.surfaceHangRatio(for: currentPack)
+            case .transition(let clipName, let transElapsed, let transDuration, _, _, _, _)
+                where rc.clipHangCurves[clipName] != nil:
+                let u = normalizedClipProgress(clipName: clipName, fallbackElapsed: transElapsed, fallbackDuration: transDuration)
+                targetHang = rc.evalHangCurve(for: clipName, at: u) ?? defaultHang
+                hangSnapFast = true
             default:
-                targetHang = 0.032
+                targetHang = defaultHang
             }
         } else {
-            targetHang = pose.surfaceHangRatio(for: currentSkin)
+            targetHang = pose.surfaceHangRatio(for: currentPack)
         }
-        if dt > 0 {
+        if dt > 0 && !hangSnapFast {
             currentHangRatio += (targetHang - currentHangRatio) * min(1.0, CGFloat(dt) * 14.0)
         } else {
             currentHangRatio = targetHang
         }
         syncPanelPosition()
 
-        let keepUnflipped: Bool
-        switch state {
-        case .perch: keepUnflipped = true
-        default: keepUnflipped = false
-        }
         let videoLoops: Bool
         switch state {
-        case .meow, .landing, .transition, .turn: videoLoops = false
+        case .meow, .landing, .transition, .turn, .jumpUpTakeoff, .jumpDownTakeoff: videoLoops = false
         default: videoLoops = true
         }
         canvasView.render(
             pose: pose,
-            skin: currentSkin,
+            packID: currentPackID,
             videoClipName: videoClipName,
             videoLoop: videoLoops,
             crossfadeDuration: nextCrossfadeDuration,
-            facingRight: keepUnflipped ? true : facingRight,
+            facingRight: facingRight,
             scaleX: scaleX,
             scaleY: scaleY,
             rotation: rot,
@@ -2670,16 +3191,16 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             enterState(.idle(remaining: 6.0))
             triggerBounce(intensity: 0.12)
             canvasView.spawnHeartParticles(count: 3)
-            canvasView.spawnMeowBubble()
-            SoundPlayer.shared.playMeow(volume: 0.48, minCooldown: 1.2)
+            canvasView.spawnVoiceBubble(texts: currentPack.manifest.ui.voiceBubbles)
+            SoundPlayer.shared.playVoice(for: currentPack, volume: 0.48, minCooldown: 1.2)
             return
         }
-        speakMeowNow(volume: 0.72)
+        speakMeowNow()
     }
 
     func petDidDoubleTap() {
-        togglePigHat()
-        menuProvider?.syncSkinPreference()
+        cycleToNextPetPack()
+        menuProvider?.syncPackPreference()
     }
 
     func petDidBeginDrag(atScreenPoint point: NSPoint) {
@@ -2695,7 +3216,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         pendulumAngle = 0
         pendulumVel = 0
         enterState(.drag(phase: 0), urgent: true)
-        tracker.refresh(includeAppWindows: allowWindowPerching)
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
     }
 
     func petDidDrag(toScreenPoint point: NSPoint) {
@@ -2706,10 +3227,15 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             x: point.x + dragOffsetFromCursor.x,
             y: point.y + dragOffsetFromCursor.y
         )
+        // Manual drag across monitors smoothly transfers display ownership to whichever monitor holds the pet's body center.
+        let bodyCenter = NSPoint(x: footCenter.x, y: footCenter.y + windowHeight * 0.45)
+        lockActiveDisplay(to: tracker.screen(nearestTo: bodyCenter))
     }
 
     func petDidEndDrag(velocity releaseVelocity: CGVector) {
-        tracker.refresh(includeAppWindows: allowWindowPerching)
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
+        let bodyCenter = NSPoint(x: footCenter.x, y: footCenter.y + windowHeight * 0.45)
+        lockActiveDisplay(to: tracker.screen(nearestTo: bodyCenter))
         velocity = releaseVelocity
         enterState(.fall, urgent: true)
     }
@@ -2726,7 +3252,45 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         nc.addObserver(forName: NSWorkspace.screensDidWakeNotification, object: nil, queue: .main) { [weak self] _ in
             self?.isPausedForSleep = false
             self?.lastTickTime = 0
-            self?.tracker.refresh(includeAppWindows: self?.allowWindowPerching ?? true)
+            self?.tracker.refresh(includeAppWindows: self?.effectiveAllowWindowPerching ?? true)
+        }
+        NotificationCenter.default.addObserver(
+            forName: NSApplication.didChangeScreenParametersNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            self?.handleScreenConfigurationChanged()
+        }
+    }
+
+    private func handleScreenConfigurationChanged() {
+        tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
+        let screen = activeScreen
+        let b = horizontalMovementBounds(for: attachedSurface)
+        let vf = screen.visibleFrame
+        let floorY = screen.frame.minY + SurfaceTracker.screenFloorBottomPadding
+        if !screen.frame.contains(NSPoint(x: footCenter.x, y: max(floorY, footCenter.y))) {
+            attachedSurface = tracker.floorSurface(on: screen)
+            attachedWindowLastRect = nil
+            footCenter = NSPoint(
+                x: min(max(footCenter.x, b.minX), b.maxX),
+                y: attachedSurface?.topY ?? floorY
+            )
+            velocity = .zero
+            currentSpeedX = 0
+            if isBusyAirborne {
+                enterState(.idle(remaining: 3.0), urgent: true)
+            }
+            syncPanelPosition()
+        } else if !isBusyAirborne {
+            footCenter.x = min(max(footCenter.x, b.minX), b.maxX)
+            if attachedSurface?.kind == .screenFloor, let floor = tracker.floorSurface(on: screen) {
+                attachedSurface = floor
+                footCenter.y = floor.topY
+            } else if footCenter.y > vf.maxY - windowHeight * 0.5 {
+                detachAndFall()
+            }
+            syncPanelPosition()
         }
     }
 }

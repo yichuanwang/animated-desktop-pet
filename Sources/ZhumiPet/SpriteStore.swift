@@ -1,18 +1,6 @@
 import AppKit
 import CoreGraphics
 
-enum PetSkin: String, CaseIterable {
-    case `default` = "default"
-    case pigHat = "pigHat"
-
-    var displayName: String {
-        switch self {
-        case .default: return "经典本猫"
-        case .pigHat: return "🐷 粉色小猪头套"
-        }
-    }
-}
-
 enum PetPose: String, CaseIterable {
     case idle
     case blink
@@ -24,11 +12,26 @@ enum PetPose: String, CaseIterable {
     case drag, drag2, drag3, drag4
     case fall
     case fallDive = "fall_dive"
+    case jumpUp = "jump_up"
     case land1, land2
     case belly, belly2, belly3, belly4
     case sleep
 
     var filename: String { "\(rawValue).png" }
+
+    /// Canonical group key for `manifest.json` `poseScales` / `poseHangs` lookup.
+    var manifestGroupKey: String {
+        switch self {
+        case .walk1, .walk2, .walk3, .walk4, .walk5, .walk6: return "walk"
+        case .run1, .run2, .run3, .run4, .run5, .run6: return "run"
+        case .groom, .groom2, .groom3, .groom4, .groom5, .groom6: return "groom"
+        case .perch, .perch2, .perch3, .perch4: return "perch"
+        case .drag, .drag2, .drag3, .drag4: return "drag"
+        case .belly, .belly2, .belly3, .belly4: return "belly"
+        case .land1, .land2: return "land"
+        default: return rawValue
+        }
+    }
 
     static let walkCycle: [PetPose] = [.walk1, .walk2, .walk6, .walk5, .walk3]
     static let runCycle: [PetPose] = [.run1, .run2, .run3, .run4, .run5, .run6]
@@ -37,61 +40,18 @@ enum PetPose: String, CaseIterable {
     static let dragCycle: [PetPose] = [.drag, .drag2, .drag3, .drag4]
     static let bellyCycle: [PetPose] = [.belly, .belly2, .belly3, .belly4]
 
-    func surfaceHangRatio(for skin: PetSkin) -> CGFloat {
-        switch self {
-        case .perch, .perch2, .perch3, .perch4:
-            return skin == .pigHat ? 0.154 : 0.123
-        case .belly, .belly2, .belly3, .belly4:
-            return 0.02
-        case .sleep:
-            return 0.020
-        case .run1, .run2, .run3, .run4, .run5, .run6:
-            return 0.028
-        case .land1, .land2:
-            return 0.026
-        default:
-            return 0.032
-        }
+    func surfaceHangRatio(for pack: PetPack) -> CGFloat {
+        pack.manifest.rendering.poseHang(for: self)
     }
 
-    /// Anatomical visual scale normalizer so Zhumi maintains a single consistent cat size across
-    /// every mode (`idle`, `walk`, `run`, `drag`, `fall`, `land`, `perch`, `sleep`, `belly`, `groom`).
-    func visualScale(for skin: PetSkin) -> CGFloat {
-        switch skin {
-        case .default:
-            switch self {
-            case .drag, .drag2, .drag3, .drag4:
-                return 1.42
-            case .perch, .perch2, .perch3, .perch4:
-                return 0.72
-            case .sleep:
-                return 0.82
-            case .walk1, .walk2, .walk3, .walk4, .walk5, .walk6:
-                return 0.94
-            case .fall:
-                return 1.14
-            case .fallDive:
-                return 1.28
-            default:
-                return 1.0
-            }
-        case .pigHat:
-            switch self {
-            case .perch, .perch2, .perch3, .perch4:
-                return 0.76
-            case .sleep:
-                return 0.84
-            case .belly, .belly2, .belly3, .belly4:
-                return 1.12
-            default:
-                return 1.0
-            }
-        }
+    /// Anatomical visual scale normalizer driven by each Pet Pack's `manifest.json`.
+    func visualScale(for pack: PetPack) -> CGFloat {
+        pack.manifest.rendering.poseScale(for: self)
     }
 
     var showsGroundShadow: Bool {
         switch self {
-        case .drag, .drag2, .drag3, .drag4, .fall, .fallDive, .perch, .perch2, .perch3, .perch4:
+        case .drag, .drag2, .drag3, .drag4, .fall, .fallDive, .jumpUp, .perch, .perch2, .perch3, .perch4:
             return false
         default:
             return true
@@ -141,70 +101,63 @@ struct AlphaHitMask {
     }
 }
 
+/// Dynamically loads transparent `.png` sprites and alpha hit-test masks for every discovered `PetPack`.
 final class SpriteStore {
     static let shared = SpriteStore()
 
-    private var images: [PetSkin: [PetPose: CGImage]] = [:]
-    private var masks: [PetSkin: [PetPose: AlphaHitMask]] = [:]
+    private var images: [String: [PetPose: CGImage]] = [:]
+    private var masks: [String: [PetPose: AlphaHitMask]] = [:]
 
     private init() {
-        loadAllSkins()
+        reload()
     }
 
-    private func spritesRootDirectory() -> URL? {
-        if let bundleRes = Bundle.main.resourceURL?.appendingPathComponent("Sprites"),
-           FileManager.default.fileExists(atPath: bundleRes.path) {
-            return bundleRes
-        }
-        if let modRes = Bundle.module.resourceURL?.appendingPathComponent("Resources/Sprites"),
-           FileManager.default.fileExists(atPath: modRes.path) {
-            return modRes
-        }
-        if let modResFlat = Bundle.module.resourceURL?.appendingPathComponent("Sprites"),
-           FileManager.default.fileExists(atPath: modResFlat.path) {
-            return modResFlat
-        }
-        return nil
-    }
+    func reload() {
+        images.removeAll()
+        masks.removeAll()
 
-    private func loadAllSkins() {
-        guard let root = spritesRootDirectory() else {
-            NSLog("[ZhumiPet] Sprites root directory not found!")
-            return
-        }
-        for skin in PetSkin.allCases {
-            let skinDir = root.appendingPathComponent(skin.rawValue)
-            var skinImgs: [PetPose: CGImage] = [:]
-            var skinMasks: [PetPose: AlphaHitMask] = [:]
+        for pack in PetPackStore.shared.packs {
+            let spritesDir = pack.spritesDir
+            var packImgs: [PetPose: CGImage] = [:]
+            var packMasks: [PetPose: AlphaHitMask] = [:]
             for pose in PetPose.allCases {
-                let url = skinDir.appendingPathComponent(pose.filename)
+                let url = spritesDir.appendingPathComponent(pose.filename)
                 guard let nsImage = NSImage(contentsOf: url),
                       let cg = nsImage.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
                     continue
                 }
-                skinImgs[pose] = cg
-                skinMasks[pose] = buildHitMask(from: cg, width: 96, height: 64)
+                packImgs[pose] = cg
+                packMasks[pose] = buildHitMask(from: cg, width: 96, height: 64)
             }
-            images[skin] = skinImgs
-            masks[skin] = skinMasks
-            NSLog("[ZhumiPet] Skin '\(skin.rawValue)': loaded \(skinImgs.count)/\(PetPose.allCases.count) sprites")
+            images[pack.id] = packImgs
+            masks[pack.id] = packMasks
+            NSLog("[ZhumiPet] Pack '\(pack.id)': loaded \(packImgs.count)/\(PetPose.allCases.count) sprites")
         }
     }
 
-    /// Returns only the frames natively present in `skin` so switching skins never flickers to another skin!
-    func availableFrames(from cycle: [PetPose], fallback: PetPose, for skin: PetSkin) -> [PetPose] {
-        guard let skinMap = images[skin] else { return [fallback] }
-        let present = cycle.filter { skinMap[$0] != nil }
+    /// Returns only the frames natively present in `packID` so switching packs never flickers to another animal!
+    func availableFrames(from cycle: [PetPose], fallback: PetPose, for packID: String) -> [PetPose] {
+        guard let packMap = images[packID] else { return [fallback] }
+        let present = cycle.filter { packMap[$0] != nil }
         return present.isEmpty ? [fallback] : present
     }
 
-    func cgImage(for pose: PetPose, skin: PetSkin) -> CGImage? {
-        images[skin]?[pose] ?? images[.default]?[pose] ?? images[.default]?[.idle]
+    func hasSprite(_ pose: PetPose, for packID: String) -> Bool {
+        images[packID]?[pose] != nil
     }
 
-    func hitTest(pose: PetPose, skin: PetSkin, normalizedX: CGFloat, normalizedYFromBottom: CGFloat, flippedX: Bool) -> Bool {
+    /// Resolves sprite strictly within `packID` (falling back to that pack's own `idle.png` — never another animal!).
+    func cgImage(for pose: PetPose, packID: String) -> CGImage? {
+        if let packMap = images[packID] {
+            return packMap[pose] ?? packMap[.idle] ?? packMap.values.first
+        }
+        let fallbackID = PetPackStore.shared.defaultPack.id
+        return images[fallbackID]?[pose] ?? images[fallbackID]?[.idle]
+    }
+
+    func hitTest(pose: PetPose, packID: String, normalizedX: CGFloat, normalizedYFromBottom: CGFloat, flippedX: Bool) -> Bool {
         let nx = flippedX ? (1.0 - normalizedX) : normalizedX
-        guard let mask = masks[skin]?[pose] ?? masks[.default]?[pose] ?? masks[.default]?[.idle] else {
+        guard let mask = masks[packID]?[pose] ?? masks[packID]?[.idle] else {
             let dx = nx - 0.5
             let dy = normalizedYFromBottom - 0.45
             return (dx * dx + dy * dy) < 0.18
@@ -224,20 +177,25 @@ final class SpriteStore {
     private func buildHitMask(from image: CGImage, width: Int, height: Int) -> AlphaHitMask {
         var data = [UInt8](repeating: 0, count: width * height * 4)
         let colorSpace = CGColorSpaceCreateDeviceRGB()
-        guard let ctx = CGContext(
-            data: &data,
-            width: width,
-            height: height,
-            bitsPerComponent: 8,
-            bytesPerRow: width * 4,
-            space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else {
+        let ok = data.withUnsafeMutableBytes { rawBuf -> Bool in
+            guard let ctx = CGContext(
+                data: rawBuf.baseAddress,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: width * 4,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else {
+                return false
+            }
+            ctx.interpolationQuality = .low
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+            return true
+        }
+        guard ok else {
             return AlphaHitMask(width: width, height: height, pixels: [UInt8](repeating: 1, count: width * height))
         }
-        ctx.interpolationQuality = .low
-        ctx.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-
         var maskPixels = [UInt8](repeating: 0, count: width * height)
         for i in 0..<(width * height) {
             maskPixels[i] = data[i * 4 + 3] > 28 ? 1 : 0

@@ -13,8 +13,8 @@ let package = Package(
         .executableTarget(
             name: "ZhumiPet",
             path: "Sources/ZhumiPet",
-            resources: [
-                .copy("Resources")
+            exclude: [
+                "Resources"
             ],
             linkerSettings: [
                 .linkedFramework("AppKit"),

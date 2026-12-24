@@ -103,7 +103,7 @@ final class PetCanvasView: NSView {
     private var transitionGeneration: Int = 0
 
     private(set) var currentPose: PetPose = .idle
-    private(set) var currentSkin: PetSkin = .default
+    private(set) var currentPackID: String = PetPackStore.shared.defaultPack.id
     private(set) var facingRight: Bool = true
     private(set) var activeVideoClipName: String?
 
@@ -576,7 +576,7 @@ final class PetCanvasView: NSView {
 
     func render(
         pose: PetPose,
-        skin: PetSkin,
+        packID: String,
         videoClipName: String? = nil,
         videoLoop: Bool = true,
         crossfadeDuration: CFTimeInterval = 0.18,
@@ -588,14 +588,14 @@ final class PetCanvasView: NSView {
         anchorTop: Bool = false,
         shadowAlpha: Float = 1.0
     ) {
-        let resolvedVideoURL: URL? = videoClipName.flatMap { ClipStore.shared.url(named: $0, skin: skin) }
+        let resolvedVideoURL: URL? = videoClipName.flatMap { ClipStore.shared.url(named: $0, packID: packID) }
 
         CATransaction.begin()
         CATransaction.setDisableActions(true)
 
-        let poseChanged = (pose != currentPose || skin != currentSkin)
+        let poseChanged = (pose != currentPose || packID != currentPackID)
         currentPose = pose
-        currentSkin = skin
+        currentPackID = packID
         self.facingRight = facingRight
         self.currentScaleX = scaleX
         self.currentScaleY = scaleY
@@ -633,7 +633,7 @@ final class PetCanvasView: NSView {
         if let url = resolvedVideoURL, let clipName = videoClipName {
             transitionToVideo(url: url, clipName: clipName, loop: videoLoop, fadeDuration: crossfadeDuration)
         } else {
-            let img = SpriteStore.shared.cgImage(for: pose, skin: skin)
+            let img = SpriteStore.shared.cgImage(for: pose, packID: packID)
             transitionToSprite(
                 cgImage: img,
                 poseChanged: poseChanged,
@@ -705,9 +705,9 @@ final class PetCanvasView: NSView {
         }
     }
 
-    func spawnMeowBubble() {
+    func spawnVoiceBubble(texts: [String] = ["喵~", "喵♡", "咪~"]) {
         let s = sizeScale
-        let text = ["喵~", "喵♡", "咪~"].randomElement() ?? "喵~"
+        let text = texts.randomElement() ?? "♡"
         spawnFloatingBadge(
             text: text,
             fontSize: CGFloat.random(in: 14...17) * s,
@@ -802,7 +802,7 @@ final class PetCanvasView: NSView {
         if let clipName = activeVideoClipName, !showingSprite {
             let hit = ClipStore.shared.hitTest(
                 clipName: clipName,
-                skin: currentSkin,
+                packID: currentPackID,
                 normalizedX: nx,
                 normalizedYFromBottom: ny,
                 flippedX: !facingRight
@@ -812,7 +812,7 @@ final class PetCanvasView: NSView {
 
         let hit = SpriteStore.shared.hitTest(
             pose: currentPose,
-            skin: currentSkin,
+            packID: currentPackID,
             normalizedX: nx,
             normalizedYFromBottom: ny,
             flippedX: !facingRight

@@ -1,6 +1,12 @@
 import AppKit
 import CoreGraphics
 
+extension NSScreen {
+    var displayID: CGDirectDisplayID {
+        (deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value ?? 0
+    }
+}
+
 enum SurfaceKind: Equatable {
     case appWindow
     case dock
@@ -9,6 +15,7 @@ enum SurfaceKind: Equatable {
 
 struct Surface: Equatable {
     let id: String
+    let displayID: CGDirectDisplayID
     let windowID: CGWindowID?
     let ownerPID: pid_t?
     let ownerName: String
@@ -84,12 +91,13 @@ final class SurfaceTracker {
     }
 
     private struct ScreenSnapshot {
+        let displayID: CGDirectDisplayID
         let frame: NSRect
         let visibleFrame: NSRect
     }
 
     private func captureScreenSnapshots() -> [ScreenSnapshot] {
-        NSScreen.screens.map { ScreenSnapshot(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+        NSScreen.screens.map { ScreenSnapshot(displayID: $0.displayID, frame: $0.frame, visibleFrame: $0.visibleFrame) }
     }
 
     private static func cgRectToAppKit(_ cgRect: CGRect, primaryHeight h: CGFloat) -> NSRect {
@@ -118,7 +126,8 @@ final class SurfaceTracker {
             let vf = screen.visibleFrame
 
             result.append(Surface(
-                id: "floor-\(idx)",
+                id: "floor-\(screen.displayID)-\(idx)",
+                displayID: screen.displayID,
                 windowID: nil,
                 ownerPID: nil,
                 ownerName: "Desktop",
@@ -137,7 +146,8 @@ final class SurfaceTracker {
                     height: vf.minY - f.minY
                 )
                 result.append(Surface(
-                    id: "dock-\(idx)",
+                    id: "dock-\(screen.displayID)-\(idx)",
+                    displayID: screen.displayID,
                     windowID: nil,
                     ownerPID: nil,
                     ownerName: "Dock",
@@ -175,8 +185,17 @@ final class SurfaceTracker {
 
             let appRect = cgRectToAppKit(cgRect, primaryHeight: primaryHeight)
 
-            // Ensure top edge is actually inside a visible screen area (below menu bar, leaving room for cat)
-            guard let hostScreen = screens.first(where: { $0.frame.intersects(appRect) }) else {
+            // Assign window to the display with the largest visible overlap (prevents 1px bezel shadows
+            // from mis-assigning a Monitor 2 window to Monitor 1!).
+            let hostScreen: ScreenSnapshot? = screens
+                .map { s -> (ScreenSnapshot, CGFloat) in
+                    let inter = s.frame.intersection(appRect)
+                    let area = inter.isNull ? 0 : (inter.width * inter.height)
+                    return (s, area)
+                }
+                .filter { $0.1 > 0 }
+                .max(by: { $0.1 < $1.1 })?.0
+            guard let hostScreen else {
                 occluders.append(appRect)
                 continue
             }
@@ -189,11 +208,13 @@ final class SurfaceTracker {
                                     min(hostScreen.frame.maxX - 6, appRect.maxX - 14))
 
                 if baseInterval.1 - baseInterval.0 >= minLedgeWidth {
-                    // Subtract horizontal intervals occluded by windows strictly in front
+                    // Subtract horizontal intervals occluded by windows strictly in front.
+                    // A window only hides this top edge when it actually covers the edge line itself —
+                    // a tiled neighbor sitting strictly above `topY` (e.g. top-left pane above bottom-left pane)
+                    // does NOT occlude `topY` because our floating pet renders above all layer-0 app windows!
                     var exposed: [(CGFloat, CGFloat)] = [baseInterval]
                     for occ in occluders {
-                        // An occluder blocks this top edge if it overlaps vertically around topY..topY+36
-                        if occ.minY <= topY + 28 && occ.maxY >= topY - 4 {
+                        if occ.minY < topY - 6 && occ.maxY > topY + 2 {
                             exposed = subtractInterval(exposed, remove: (occ.minX - 4, occ.maxX + 4))
                             if exposed.isEmpty { break }
                         }
@@ -202,6 +223,7 @@ final class SurfaceTracker {
                     for (segIdx, seg) in exposed.enumerated() where (seg.1 - seg.0) >= minLedgeWidth {
                         result.append(Surface(
                             id: "win-\(winID)-\(segIdx)",
+                            displayID: hostScreen.displayID,
                             windowID: winID,
                             ownerPID: pid,
                             ownerName: ownerName,
@@ -240,19 +262,54 @@ final class SurfaceTracker {
     }
 
     /// Finds the best top-most visible window surface (for "Perch on Frontmost Window" action).
-    func frontmostAppWindowSurface() -> Surface? {
+    func frontmostAppWindowSurface(preferringDisplayID: CGDirectDisplayID? = nil) -> Surface? {
         let frontPID = NSWorkspace.shared.frontmostApplication?.processIdentifier
         if let frontPID, let match = surfaces.first(where: { $0.kind == .appWindow && $0.ownerPID == frontPID }) {
             return match
         }
+        if let pref = preferringDisplayID,
+           let sameDisplay = surfaces.first(where: { $0.kind == .appWindow && $0.displayID == pref }) {
+            return sameDisplay
+        }
         return surfaces.first(where: { $0.kind == .appWindow })
     }
 
+    /// Returns ALL visible on-screen app window ledges strictly on `host` display that lie meaningfully above `point`
+    /// (completely independent of window focus — works for unfocused tiled/background panes too!).
+    func jumpableWindowSurfaces(
+        from point: NSPoint,
+        on host: NSScreen,
+        minWidth: CGFloat,
+        maxTopMargin: CGFloat
+    ) -> [Surface] {
+        let hostID = host.displayID
+        let minTopY = point.y + 45
+        let maxTopY = host.visibleFrame.maxY - maxTopMargin
+        return surfaces.filter { s in
+            guard s.kind == .appWindow, s.displayID == hostID else { return false }
+            guard s.width >= minWidth else { return false }
+            guard s.topY >= minTopY && s.topY <= maxTopY else { return false }
+            return true
+        }
+    }
+
     /// Finds the highest surface directly beneath (x, fromY) for landing when falling.
-    func landingSurface(atX x: CGFloat, previousY: CGFloat, currentY: CGFloat, halfFootWidth: CGFloat) -> Surface? {
+    /// When `displayID` is provided, strictly ignores surfaces belonging to other monitors!
+    func landingSurface(
+        atX x: CGFloat,
+        previousY: CGFloat,
+        currentY: CGFloat,
+        halfFootWidth: CGFloat,
+        onDisplayID displayID: CGDirectDisplayID? = nil,
+        ignoringSurfaceID: String? = nil,
+        ignoringWindowID: CGWindowID? = nil
+    ) -> Surface? {
         let margin = halfFootWidth * 0.45
         var best: Surface?
         for s in surfaces {
+            if let did = displayID, s.displayID != did { continue }
+            if let ignore = ignoringSurfaceID, s.id == ignore { continue }
+            if let ignoreWin = ignoringWindowID, s.windowID == ignoreWin { continue }
             guard x >= s.minX - margin && x <= s.maxX + margin else { continue }
             // Crossed topY downward during this physics step
             if previousY >= s.topY - 6 && currentY <= s.topY + 4 {
@@ -265,9 +322,10 @@ final class SurfaceTracker {
     }
 
     /// Finds the highest surface strictly below currentY (e.g., when jumping off a ledge).
-    func highestSurfaceBelow(x: CGFloat, y: CGFloat) -> Surface? {
+    func highestSurfaceBelow(x: CGFloat, y: CGFloat, onDisplayID displayID: CGDirectDisplayID? = nil) -> Surface? {
         var best: Surface?
         for s in surfaces {
+            if let did = displayID, s.displayID != did { continue }
             guard x >= s.minX && x <= s.maxX, s.topY <= y + 2 else { continue }
             if best == nil || s.topY > best!.topY {
                 best = s
@@ -276,13 +334,36 @@ final class SurfaceTracker {
         return best
     }
 
-    /// Combined bounding frame across all screens for horizontal boundary clamping.
-    func allScreensBounds() -> NSRect {
-        NSScreen.screens.reduce(NSRect.null) { $0.union($1.frame) }
+    func floorSurface(on screen: NSScreen) -> Surface? {
+        surfaces.first(where: { $0.kind == .screenFloor && $0.displayID == screen.displayID })
     }
 
-    func screen(containing point: NSPoint) -> NSScreen {
-        NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main ?? NSScreen.screens[0]
+    /// Looks up a live `NSScreen` by its `CGDirectDisplayID`.
+    func screen(forDisplayID id: CGDirectDisplayID) -> NSScreen? {
+        guard id != 0 else { return nil }
+        return NSScreen.screens.first(where: { $0.displayID == id })
+    }
+
+    /// Returns the screen containing `point`, or the geometrically nearest screen when `point` falls
+    /// slightly outside any screen rect (e.g. `y < minY` during landing). NEVER falls back to `NSScreen.main`,
+    /// eliminating unintended cross-display teleports when focus sits on another monitor!
+    func screen(nearestTo point: NSPoint) -> NSScreen {
+        let all = NSScreen.screens
+        if let exact = all.first(where: { $0.frame.contains(point) }) {
+            return exact
+        }
+        if let nearest = all.min(by: { a, b in
+            Self.squaredDistance(from: point, to: a.frame) < Self.squaredDistance(from: point, to: b.frame)
+        }) {
+            return nearest
+        }
+        return NSScreen.main ?? all[0]
+    }
+
+    private static func squaredDistance(from p: NSPoint, to rect: NSRect) -> CGFloat {
+        let dx: CGFloat = p.x < rect.minX ? (rect.minX - p.x) : (p.x > rect.maxX ? (p.x - rect.maxX) : 0)
+        let dy: CGFloat = p.y < rect.minY ? (rect.minY - p.y) : (p.y > rect.maxY ? (p.y - rect.maxY) : 0)
+        return dx * dx + dy * dy
     }
 
     private static func detectDockRect(in rawList: [[String: Any]], screenFrame: NSRect, primaryHeight: CGFloat) -> NSRect? {

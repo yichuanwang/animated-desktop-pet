@@ -9,7 +9,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         engine = PetEngine()
         engine.menuProvider = self
 
-        // Restore saved preferences
+        // Restore saved preferences (seamlessly migrating legacy `ZhumiPetSkin` -> `ZhumiPetPackID`)
         let defaults = UserDefaults.standard
         if let savedSize = defaults.string(forKey: "ZhumiPetSize"),
            let preset = PetSizePreset(rawValue: savedSize) {
@@ -21,9 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: "ZhumiAllowWindowPerching") != nil {
             engine.allowWindowPerching = defaults.bool(forKey: "ZhumiAllowWindowPerching")
         }
-        if let savedSkin = defaults.string(forKey: "ZhumiPetSkin"),
-           let skin = PetSkin(rawValue: savedSkin) {
-            engine.currentSkin = skin
+        if let savedPack = defaults.string(forKey: "ZhumiPetPackID") ?? defaults.string(forKey: "ZhumiPetSkin") {
+            engine.selectPetPack(id: savedPack, announce: false)
         }
         // Chase-cursor entry is hidden for now; ensure stale saved state stays off.
         engine.chaseCursorEnabled = false
@@ -44,27 +43,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func setupStatusBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
-        if let button = statusItem.button {
-            if let sym = NSImage(systemSymbolName: "cat.fill", accessibilityDescription: "猪咪") {
-                sym.isTemplate = true
-                button.image = sym
-            } else {
-                button.title = "🐱"
-            }
-            button.toolTip = "猪咪桌宠"
-        }
+        updateStatusBarAppearance()
         rebuildStatusMenu()
     }
 
+    private func updateStatusBarAppearance() {
+        guard let button = statusItem?.button else { return }
+        let ui = engine.currentPack.manifest.ui
+        if let sym = NSImage(systemSymbolName: ui.statusBarSymbol, accessibilityDescription: engine.currentPack.manifest.shortName) {
+            sym.isTemplate = true
+            button.image = sym
+            button.title = ""
+        } else {
+            button.image = nil
+            button.title = ui.statusBarEmoji
+        }
+        button.toolTip = "\(engine.currentPack.manifest.shortName)桌宠"
+        button.appearsDisabled = engine.isHidden
+    }
+
     private func rebuildStatusMenu() {
+        updateStatusBarAppearance()
         statusItem.menu = buildActionMenu()
-        statusItem.button?.appearsDisabled = engine.isHidden
     }
 
     func buildActionMenu() -> NSMenu {
         let menu = NSMenu()
+        let manifest = engine.currentPack.manifest
+        let actions = manifest.ui.actions
+        let caps = manifest.capabilities
 
-        let toggleTitle = engine.isHidden ? "🐱 唤出" : "🙈 隐藏"
+        let toggleTitle = engine.isHidden ? "\(manifest.ui.statusBarEmoji) 唤出" : "🙈 隐藏"
         let shortcut = GlobalHotKeyManager.shared.currentShortcut
         let toggleItem = NSMenuItem(
             title: toggleTitle,
@@ -79,42 +88,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
-        let speakItem = NSMenuItem(title: "🗣️ 喵一声", action: #selector(speakMeow), keyEquivalent: "t")
+        let speakItem = NSMenuItem(title: actions.speak, action: #selector(speakVoice), keyEquivalent: "t")
         speakItem.target = self
         menu.addItem(speakItem)
 
-        let perchItem = NSMenuItem(title: "🪟 趴窗口", action: #selector(perchOnFrontWindow), keyEquivalent: "p")
-        perchItem.target = self
-        menu.addItem(perchItem)
+        if caps.windowPerch {
+            let perchItem = NSMenuItem(title: actions.perch, action: #selector(perchOnFrontWindow), keyEquivalent: "p")
+            perchItem.target = self
+            menu.addItem(perchItem)
+        }
 
-        let walkItem = NSMenuItem(title: "🐾 散步", action: #selector(walkAround), keyEquivalent: "w")
+        let walkItem = NSMenuItem(title: actions.walk, action: #selector(walkAround), keyEquivalent: "w")
         walkItem.target = self
         menu.addItem(walkItem)
 
-        let runItem = NSMenuItem(title: "💨 跑酷", action: #selector(runZoomies), keyEquivalent: "r")
+        let runItem = NSMenuItem(title: actions.run, action: #selector(runZoomies), keyEquivalent: "r")
         runItem.target = self
         menu.addItem(runItem)
 
-        let napItem = NSMenuItem(title: "😴 打盹", action: #selector(takeNap), keyEquivalent: "s")
+        let napItem = NSMenuItem(title: actions.nap, action: #selector(takeNap), keyEquivalent: "s")
         napItem.target = self
         menu.addItem(napItem)
 
-        let groomItem = NSMenuItem(title: "🛁 理毛", action: #selector(groomNow), keyEquivalent: "g")
-        groomItem.target = self
-        menu.addItem(groomItem)
+        if caps.groom {
+            let groomItem = NSMenuItem(title: actions.groom, action: #selector(groomNow), keyEquivalent: "g")
+            groomItem.target = self
+            menu.addItem(groomItem)
+        }
 
-        let bellyItem = NSMenuItem(title: "💗 翻肚皮", action: #selector(bellyNow), keyEquivalent: "b")
-        bellyItem.target = self
-        menu.addItem(bellyItem)
+        if caps.belly {
+            let bellyItem = NSMenuItem(title: actions.belly, action: #selector(bellyNow), keyEquivalent: "b")
+            bellyItem.target = self
+            menu.addItem(bellyItem)
+        }
 
-        let ipadItem = NSMenuItem(title: "📱 刷平板", action: #selector(watchTablet), keyEquivalent: "i")
-        ipadItem.target = self
-        menu.addItem(ipadItem)
-
-        let pigItem = NSMenuItem(title: "🐷 小猪头套", action: #selector(togglePigHat), keyEquivalent: "h")
-        pigItem.target = self
-        pigItem.state = engine.isWearingPigHat ? .on : .off
-        menu.addItem(pigItem)
+        if caps.tablet && ClipStore.shared.url(for: .ipad, packID: engine.currentPackID) != nil {
+            let ipadItem = NSMenuItem(title: actions.tablet, action: #selector(watchTablet), keyEquivalent: "i")
+            ipadItem.target = self
+            menu.addItem(ipadItem)
+        }
 
         let summonItem = NSMenuItem(title: "🎯 回到中央", action: #selector(summonCenter), keyEquivalent: "c")
         summonItem.target = self
@@ -122,16 +134,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        // Dynamic Pet Pack switcher (all bundled + user drop-in packs!)
+        let packMenu = NSMenu()
+        for pack in PetPackStore.shared.packs {
+            let item = NSMenuItem(title: pack.manifest.displayName, action: #selector(selectPetPack(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = pack.id
+            item.state = (pack.id == engine.currentPackID) ? .on : .off
+            packMenu.addItem(item)
+        }
+        packMenu.addItem(.separator())
+        let nextPackItem = NSMenuItem(title: "🔀 切换下一只", action: #selector(cycleNextPack), keyEquivalent: "h")
+        nextPackItem.target = self
+        packMenu.addItem(nextPackItem)
+
+        let openPacksItem = NSMenuItem(title: "📂 打开宠物包目录…", action: #selector(openUserPetsFolder), keyEquivalent: "")
+        openPacksItem.target = self
+        packMenu.addItem(openPacksItem)
+
+        let reloadPacksItem = NSMenuItem(title: "🔄 重新加载宠物包", action: #selector(reloadPetPacks), keyEquivalent: "")
+        reloadPacksItem.target = self
+        packMenu.addItem(reloadPacksItem)
+
+        let packRoot = NSMenuItem(title: "🐾 切换宠物（\(manifest.shortName)）", action: nil, keyEquivalent: "")
+        packRoot.submenu = packMenu
+        menu.addItem(packRoot)
+
         let ghostToggle = NSMenuItem(title: "鼠标穿透", action: #selector(toggleAlwaysClickThrough), keyEquivalent: "")
         ghostToggle.target = self
         ghostToggle.state = engine.alwaysClickThroughEnabled ? .on : .off
         ghostToggle.toolTip = "默认关闭（随时可直接点击、拎起、右键）；开启后鼠标靠近即半透明穿透，按住 ⌥ Option 仍可拎起/右键"
         menu.addItem(ghostToggle)
 
-        let windowToggle = NSMenuItem(title: "跳上窗口", action: #selector(toggleWindowPerching), keyEquivalent: "")
-        windowToggle.target = self
-        windowToggle.state = engine.allowWindowPerching ? .on : .off
-        menu.addItem(windowToggle)
+        if caps.windowPerch {
+            let windowToggle = NSMenuItem(title: "跳上窗口", action: #selector(toggleWindowPerching), keyEquivalent: "")
+            windowToggle.target = self
+            windowToggle.state = engine.allowWindowPerching ? .on : .off
+            menu.addItem(windowToggle)
+        }
 
         // Size submenu
         let sizeMenu = NSMenu()
@@ -174,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotKeyRecorder.present()
     }
 
-    @objc private func speakMeow() {
+    @objc private func speakVoice() {
         engine.speakMeowNow()
         rebuildStatusMenu()
     }
@@ -191,12 +231,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func runZoomies() {
         engine.triggerZoomiesRun()
-        rebuildStatusMenu()
-    }
-
-    @objc private func toggleChaseCursor() {
-        engine.chaseCursorEnabled.toggle()
-        UserDefaults.standard.set(engine.chaseCursorEnabled, forKey: "ZhumiChaseCursor")
         rebuildStatusMenu()
     }
 
@@ -220,19 +254,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         rebuildStatusMenu()
     }
 
-    func syncSkinPreference() {
-        UserDefaults.standard.set(engine.currentSkin.rawValue, forKey: "ZhumiPetSkin")
-        rebuildStatusMenu()
-    }
-
-    @objc private func togglePigHat() {
-        engine.togglePigHat()
-        syncSkinPreference()
-    }
-
     @objc private func summonCenter() {
         engine.summonToScreenCenter()
         rebuildStatusMenu()
+    }
+
+    func syncPackPreference() {
+        UserDefaults.standard.set(engine.currentPackID, forKey: "ZhumiPetPackID")
+        rebuildStatusMenu()
+    }
+
+    @objc private func selectPetPack(_ sender: NSMenuItem) {
+        guard let packID = sender.representedObject as? String else { return }
+        engine.selectPetPack(id: packID, announce: true)
+        syncPackPreference()
+    }
+
+    @objc private func cycleNextPack() {
+        engine.cycleToNextPetPack()
+        syncPackPreference()
+    }
+
+    @objc private func openUserPetsFolder() {
+        let dir = PetPackStore.shared.userPetsDirectory
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        NSWorkspace.shared.open(dir)
+    }
+
+    @objc private func reloadPetPacks() {
+        engine.reloadPetPacks()
+        syncPackPreference()
     }
 
     @objc private func toggleAlwaysClickThrough() {
