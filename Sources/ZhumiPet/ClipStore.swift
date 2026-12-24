@@ -5,6 +5,7 @@ enum ClipSlot: String, CaseIterable {
     case idle
     case walk
     case run
+    case turn
     case groom
     case perch
     case drag
@@ -13,6 +14,47 @@ enum ClipSlot: String, CaseIterable {
     case belly
     case sleep
     case meow
+}
+
+/// Normalized per-clip Root-Motion velocity curve (`canvasHeight / sec`) embedded directly in `.mov` metadata.
+/// Drives horizontal translation strictly from measured planted-paw displacement so feet never skate or drift.
+struct RootMotionCurve {
+    let samples: [CGFloat]
+    let averageSpeed: CGFloat
+    let peakSpeed: CGFloat
+
+    init?(samples: [CGFloat]) {
+        guard !samples.isEmpty else { return nil }
+        self.samples = samples
+        self.averageSpeed = samples.reduce(0, +) / CGFloat(samples.count)
+        self.peakSpeed = samples.max() ?? 0
+    }
+
+    func speed(atProgress progress: Double, looping: Bool) -> CGFloat {
+        let n = samples.count
+        guard n > 1 else { return samples.first ?? 0 }
+        let p: Double
+        if looping {
+            let m = progress.truncatingRemainder(dividingBy: 1.0)
+            p = m < 0 ? m + 1.0 : m
+        } else {
+            p = min(1.0, max(0.0, progress))
+        }
+        let pos = p * Double(n) - 0.5
+        if looping {
+            let i0 = Int(floor(pos))
+            let frac = CGFloat(pos - Double(i0))
+            let idx0 = ((i0 % n) + n) % n
+            let idx1 = (idx0 + 1) % n
+            return samples[idx0] + (samples[idx1] - samples[idx0]) * frac
+        } else {
+            if pos <= 0 { return samples[0] }
+            if pos >= Double(n - 1) { return samples[n - 1] }
+            let i0 = Int(floor(pos))
+            let frac = CGFloat(pos - Double(i0))
+            return samples[i0] + (samples[i0 + 1] - samples[i0]) * frac
+        }
+    }
 }
 
 /// Convention-over-configuration transparent video clip store.
@@ -25,6 +67,7 @@ final class ClipStore {
     private var clipURLs: [String: URL] = [:]
     private var clipDurations: [String: TimeInterval] = [:]
     private var hitMasks: [String: AlphaHitMask] = [:]
+    private var motionCurves: [String: RootMotionCurve] = [:]
 
     let userClipsDirectory: URL
 
@@ -45,6 +88,7 @@ final class ClipStore {
         clipURLs.removeAll()
         clipDurations.removeAll()
         hitMasks.removeAll()
+        motionCurves.removeAll()
 
         let fm = FileManager.default
         let bundleRoots: [URL] = [
@@ -87,13 +131,16 @@ final class ClipStore {
                     if dur.isFinite && dur > 0.05 {
                         clipDurations[key] = dur
                     }
+                    if let curve = extractRootMotionCurve(from: asset) {
+                        motionCurves[key] = curve
+                    }
                     if let mask = extractSampleMask(from: fileURL) {
                         hitMasks[key] = mask
                     }
                 }
             }
         }
-        NSLog("[ZhumiPet] ClipStore discovered \(clipURLs.count) transparent video clip(s)")
+        NSLog("[ZhumiPet] ClipStore discovered \(clipURLs.count) transparent video clip(s) (\(motionCurves.count) with Root-Motion)")
     }
 
     // MARK: - Typed Slot API
@@ -123,6 +170,25 @@ final class ClipStore {
         return url(named: candidate, skin: skin) != nil ? candidate : nil
     }
 
+    func rootMotionCurve(named name: String, skin: PetSkin) -> RootMotionCurve? {
+        motionCurves[cacheKey(name: name, skin: skin)]
+    }
+
+    /// Returns instantaneous horizontal ground speed (`pt/s`) scaled to `windowHeight`,
+    /// or `nil` if the clip has no embedded Root-Motion curve.
+    func rootMotionSpeed(
+        named name: String,
+        skin: PetSkin,
+        atTime time: TimeInterval,
+        duration: TimeInterval,
+        looping: Bool,
+        windowHeight: CGFloat
+    ) -> CGFloat? {
+        guard duration > 0.05, let curve = motionCurves[cacheKey(name: name, skin: skin)] else { return nil }
+        let vNorm = curve.speed(atProgress: time / duration, looping: looping)
+        return vNorm * windowHeight
+    }
+
     func hitTest(clipName: String, skin: PetSkin, normalizedX: CGFloat, normalizedYFromBottom: CGFloat, flippedX: Bool) -> Bool {
         let key = cacheKey(name: clipName, skin: skin)
         let nx = flippedX ? (1.0 - normalizedX) : normalizedX
@@ -145,6 +211,23 @@ final class ClipStore {
 
     private func cacheKey(name: String, skin: PetSkin) -> String {
         "\(skin.rawValue)::\(name)"
+    }
+
+    private func extractRootMotionCurve(from asset: AVURLAsset) -> RootMotionCurve? {
+        let candidates = AVMetadataItem.metadataItems(
+            from: asset.metadata,
+            filteredByIdentifier: .quickTimeMetadataDescription
+        ) + asset.commonMetadata
+        for item in candidates {
+            guard let text = item.stringValue, text.contains("\"rm\""),
+                  let data = text.data(using: .utf8),
+                  let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let nums = obj["rm"] as? [Double], !nums.isEmpty else {
+                continue
+            }
+            return RootMotionCurve(samples: nums.map { CGFloat(max(0.0, $0)) })
+        }
+        return nil
     }
 
     private func extractSampleMask(from url: URL) -> AlphaHitMask? {

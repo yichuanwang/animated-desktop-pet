@@ -15,6 +15,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
            let preset = PetSizePreset(rawValue: savedSize) {
             engine.sizePreset = preset
         }
+        if defaults.object(forKey: "ZhumiAlwaysClickThrough") != nil {
+            engine.alwaysClickThroughEnabled = defaults.bool(forKey: "ZhumiAlwaysClickThrough")
+        }
         if defaults.object(forKey: "ZhumiAllowWindowPerching") != nil {
             engine.allowWindowPerching = defaults.bool(forKey: "ZhumiAllowWindowPerching")
         }
@@ -130,6 +133,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        let ghostToggle = NSMenuItem(title: "👻 始终鼠标穿透", action: #selector(toggleAlwaysClickThrough), keyEquivalent: "")
+        ghostToggle.target = self
+        ghostToggle.state = engine.alwaysClickThroughEnabled ? .on : .off
+        ghostToggle.toolTip = "开启后鼠标靠近即半透明穿透（按住 ⌥ Option 仍可拎起/右键）；关闭时平时可直接拎起和右键，打字时或按住 ⌥ Option 自动穿透"
+        menu.addItem(ghostToggle)
+
         let windowToggle = NSMenuItem(title: "允许跳上其他应用窗口", action: #selector(toggleWindowPerching), keyEquivalent: "")
         windowToggle.target = self
         windowToggle.state = engine.allowWindowPerching ? .on : .off
@@ -219,6 +228,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func summonCenter() {
         engine.summonToScreenCenter()
+        rebuildStatusMenu()
+    }
+
+    @objc private func toggleAlwaysClickThrough() {
+        engine.alwaysClickThroughEnabled.toggle()
+        UserDefaults.standard.set(engine.alwaysClickThroughEnabled, forKey: "ZhumiAlwaysClickThrough")
         rebuildStatusMenu()
     }
 

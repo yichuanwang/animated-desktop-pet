@@ -23,8 +23,13 @@ struct Surface: Equatable {
 }
 
 final class SurfaceTracker {
+    /// Subtle breathing margin above the physical bottom screen edge so paws & soft ground shadow never hug the bezel.
+    static let screenFloorBottomPadding: CGFloat = 16.0
+
     private(set) var surfaces: [Surface] = []
     private let ownPID = ProcessInfo.processInfo.processIdentifier
+    private let scanQueue = DispatchQueue(label: "com.personal.ZhumiPet.surfaceScan", qos: .utility)
+    private var isAsyncScanInFlight = false
 
     /// Height of the primary display (origin == .zero in AppKit). Used for exact CG <-> AppKit Y-flip across ALL displays.
     var primaryScreenHeight: CGFloat {
@@ -45,8 +50,67 @@ final class SurfaceTracker {
     }
 
     func refresh(includeAppWindows: Bool) {
+        let screenSnap = captureScreenSnapshots()
+        self.surfaces = Self.computeSurfaces(
+            screenSnapshots: screenSnap,
+            primaryHeight: primaryScreenHeight,
+            ownPID: ownPID,
+            includeAppWindows: includeAppWindows
+        )
+    }
+
+    /// Non-blocking background window scan so `CGWindowListCopyWindowInfo` (up to 21ms IPC!)
+    /// NEVER stalls the 120Hz display link main thread while walking or running.
+    func refreshAsync(includeAppWindows: Bool, completion: @escaping () -> Void) {
+        guard !isAsyncScanInFlight else { return }
+        isAsyncScanInFlight = true
+        let screenSnap = captureScreenSnapshots()
+        let primaryH = primaryScreenHeight
+        let pid = ownPID
+        scanQueue.async { [weak self] in
+            let computed = Self.computeSurfaces(
+                screenSnapshots: screenSnap,
+                primaryHeight: primaryH,
+                ownPID: pid,
+                includeAppWindows: includeAppWindows
+            )
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.surfaces = computed
+                self.isAsyncScanInFlight = false
+                completion()
+            }
+        }
+    }
+
+    private struct ScreenSnapshot {
+        let frame: NSRect
+        let visibleFrame: NSRect
+    }
+
+    private func captureScreenSnapshots() -> [ScreenSnapshot] {
+        NSScreen.screens.map { ScreenSnapshot(frame: $0.frame, visibleFrame: $0.visibleFrame) }
+    }
+
+    private static func cgRectToAppKit(_ cgRect: CGRect, primaryHeight h: CGFloat) -> NSRect {
+        NSRect(
+            x: cgRect.origin.x,
+            y: h - cgRect.origin.y - cgRect.height,
+            width: cgRect.width,
+            height: cgRect.height
+        )
+    }
+
+    private static func computeSurfaces(
+        screenSnapshots screens: [ScreenSnapshot],
+        primaryHeight: CGFloat,
+        ownPID: pid_t,
+        includeAppWindows: Bool
+    ) -> [Surface] {
         var result: [Surface] = []
-        let screens = NSScreen.screens
+
+        // Single CGWindowList IPC call shared for BOTH Dock detection and app window ledges!
+        let allOnScreen = (CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]]) ?? []
 
         // 1. Add screen floors & bottom Dock ledges for every connected display
         for (idx, screen) in screens.enumerated() {
@@ -58,15 +122,15 @@ final class SurfaceTracker {
                 windowID: nil,
                 ownerPID: nil,
                 ownerName: "Desktop",
-                topY: f.minY,
-                minX: f.minX,
-                maxX: f.maxX,
+                topY: f.minY + Self.screenFloorBottomPadding,
+                minX: vf.minX,
+                maxX: vf.maxX,
                 kind: .screenFloor
             ))
 
             // Detect bottom Dock via visibleFrame inset
             if vf.minY > f.minY + 18 {
-                let dockRect = detectDockRect(on: screen) ?? NSRect(
+                let dockRect = detectDockRect(in: allOnScreen, screenFrame: f, primaryHeight: primaryHeight) ?? NSRect(
                     x: f.minX + f.width * 0.15,
                     y: f.minY,
                     width: f.width * 0.70,
@@ -86,20 +150,14 @@ final class SurfaceTracker {
         }
 
         guard includeAppWindows else {
-            self.surfaces = result
-            return
+            return result
         }
 
         // 2. Scan visible on-screen application windows in Z-order (front-to-back)
-        guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
-            self.surfaces = result
-            return
-        }
-
         var occluders: [NSRect] = []
         let minLedgeWidth: CGFloat = 68
 
-        for info in rawList {
+        for info in allOnScreen {
             guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
             guard let pid = info[kCGWindowOwnerPID as String] as? pid_t, pid != ownPID else { continue }
             let alpha = (info[kCGWindowAlpha as String] as? Double) ?? 1.0
@@ -115,7 +173,7 @@ final class SurfaceTracker {
                 continue
             }
 
-            let appRect = cgRectToAppKit(cgRect)
+            let appRect = cgRectToAppKit(cgRect, primaryHeight: primaryHeight)
 
             // Ensure top edge is actually inside a visible screen area (below menu bar, leaving room for cat)
             guard let hostScreen = screens.first(where: { $0.frame.intersects(appRect) }) else {
@@ -160,7 +218,7 @@ final class SurfaceTracker {
             occluders.append(appRect)
         }
 
-        self.surfaces = result
+        return result
     }
 
     /// Ultra-fast single-window live tracking via CGWindowList (.optionIncludingWindow).
@@ -227,10 +285,7 @@ final class SurfaceTracker {
         NSScreen.screens.first(where: { $0.frame.contains(point) }) ?? NSScreen.main ?? NSScreen.screens[0]
     }
 
-    private func detectDockRect(on screen: NSScreen) -> NSRect? {
-        guard let rawList = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] else {
-            return nil
-        }
+    private static func detectDockRect(in rawList: [[String: Any]], screenFrame: NSRect, primaryHeight: CGFloat) -> NSRect? {
         for info in rawList {
             guard (info[kCGWindowOwnerName as String] as? String) == "Dock",
                   let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
@@ -238,15 +293,15 @@ final class SurfaceTracker {
                   cgRect.width > 120, cgRect.height > 24, cgRect.height < 180 else {
                 continue
             }
-            let r = cgRectToAppKit(cgRect)
-            if screen.frame.intersects(r) && abs(r.minY - screen.frame.minY) < 40 {
+            let r = cgRectToAppKit(cgRect, primaryHeight: primaryHeight)
+            if screenFrame.intersects(r) && abs(r.minY - screenFrame.minY) < 40 {
                 return r
             }
         }
         return nil
     }
 
-    private func subtractInterval(_ intervals: [(CGFloat, CGFloat)], remove: (CGFloat, CGFloat)) -> [(CGFloat, CGFloat)] {
+    private static func subtractInterval(_ intervals: [(CGFloat, CGFloat)], remove: (CGFloat, CGFloat)) -> [(CGFloat, CGFloat)] {
         var out: [(CGFloat, CGFloat)] = []
         for (a, b) in intervals {
             if remove.1 <= a || remove.0 >= b {

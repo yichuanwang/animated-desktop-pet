@@ -39,17 +39,48 @@ enum PetPose: String, CaseIterable {
     func surfaceHangRatio(for skin: PetSkin) -> CGFloat {
         switch self {
         case .perch, .perch2, .perch3, .perch4:
-            return skin == .pigHat ? 0.202 : 0.171
+            return skin == .pigHat ? 0.154 : 0.123
         case .belly, .belly2, .belly3, .belly4:
             return 0.02
         case .sleep:
-            return 0.025
+            return 0.020
         case .run1, .run2, .run3, .run4, .run5, .run6:
             return 0.028
         case .land1, .land2:
             return 0.026
         default:
             return 0.032
+        }
+    }
+
+    /// Anatomical visual scale normalizer so Zhumi maintains a single consistent cat size across
+    /// every mode (`idle`, `walk`, `run`, `drag`, `fall`, `land`, `perch`, `sleep`, `belly`, `groom`).
+    func visualScale(for skin: PetSkin) -> CGFloat {
+        switch skin {
+        case .default:
+            switch self {
+            case .drag, .drag2, .drag3, .drag4:
+                return 1.24
+            case .perch, .perch2, .perch3, .perch4:
+                return 0.72
+            case .sleep:
+                return 0.82
+            case .fall:
+                return 0.92
+            default:
+                return 1.0
+            }
+        case .pigHat:
+            switch self {
+            case .perch, .perch2, .perch3, .perch4:
+                return 0.76
+            case .sleep:
+                return 0.84
+            case .belly, .belly2, .belly3, .belly4:
+                return 1.12
+            default:
+                return 1.0
+            }
         }
     }
 
@@ -64,7 +95,7 @@ enum PetPose: String, CaseIterable {
 
     var shadowWidthRatio: CGFloat {
         switch self {
-        case .sleep: return 0.56
+        case .sleep: return 0.46
         case .belly, .belly2, .belly3, .belly4: return 0.48
         case .walk1, .walk2, .walk3, .walk4, .walk5, .walk6: return 0.52
         case .run1, .run5, .run6: return 0.48

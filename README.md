@@ -9,7 +9,7 @@
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white)](https://github.com/yichuanwang/animated-desktop-pet/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](#安装与下载)
 [![Swift](https://img.shields.io/badge/Swift-AppKit%20%7C%20AVFoundation-F05138?logo=swift&logoColor=white)](#从源码构建与打包)
-[![Release](https://img.shields.io/badge/Release-v1.0.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/tag/v1.0.0)
+[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/tag/v1.1.0)
 
 <br />
 
@@ -40,15 +40,15 @@
 
 ## ✨ 核心亮点
 
-- **🎬 电影级透明背景视频引擎（HEVC with Alpha）**
-  - 内置 **17 条高帧率透明背景 `.mov` 动画**：涵盖 **9 个主动作**（待机、走猫步、狂奔跑酷、猫科落地、趴窗顶栏、拎起扑腾、翻肚皮踩奶、蜷团睡觉、抬爪洗脸）与 **8 条姿态过渡桥**（`idle ↔ walk ↔ run`、`idle ↔ sleep`、`idle ↔ belly`）。
-  - **双轨 A/B 预解码无闪烁切换**：`PetPanel` 使用双 `AVPlayerLayer` 交替预加载，等待新轨道 `isReadyForDisplay == true` 后再执行前景覆盖淡入，彻底消除视频切换与跨状态过渡时的黑屏、白闪或掉帧。
-  - **零抖动编码管线**：`Scripts/video_to_alpha.swift` 基于 `AVAssetReader` 顺序解码与整数步长采样，杜绝变速时的步态卡顿与白边残留。
+- **🎬 电影级透明背景视频引擎（HEVC with Alpha · 60fps 零抽帧）**
+  - 内置 **18 条透明背景 `.mov` 动画**：涵盖 **10 个主动作**（待机、走猫步、狂奔跑酷、撞墙 180° 转身、猫科落地、趴窗顶栏、拎起扑腾、翻肚皮踩奶、蜷团睡觉、抬爪洗脸）与 **8 条姿态过渡桥**（`idle ↔ walk ↔ run`、`idle ↔ sleep`、`idle ↔ belly`）。
+  - **Apple Neural Engine 补帧与恒定 60fps**：7 条核心运动与步态过渡片段经 `Scripts/ane_repair_60fps.swift` 自动修复丢帧、高通躯干稳像并重采样为精确 `60.00fps`，搭配 `120Hz CADisplayLink` 硬件垂直同步与后台窗口扫描，彻底消除步态抽帧与卡顿。
+  - **Root-Motion 物理贴地防漂移**：提取真实爪垫触地速度曲线内嵌至 `.mov` 元数据，与 `AVPlayer` 实时帧时钟锁相，配合双轨 A/B 预解码切换与全姿态统一视觉比例，走路奔跑绝不滑冰漂移。
 
-- **🐾 丰富的桌面交互与陪伴体验**
-  - **窗口顶栏漫步**：通过 `CGWindowListCopyWindowInfo` 自动感知前台应用窗口顶栏，猪咪会自己跳上你的浏览器、编辑器或终端窗口边缘趴着偷看。
-  - **真实猫叫与微互动**：单击触发猪咪真实录制的喵叫（`meow.m4a`）与气泡/爱心特效；鼠标轻滑头部或下巴会触发挠下巴互动；拖拽拎起会在空中扑腾小短腿，松手后自然下落并做出猫科四爪缓冲着陆。
-  - **双皮肤与多体型适配**：支持**经典原毛**与**粉色小猪头套**（全姿态覆盖），提供「小巧 / 标准 / 大团子」三档体型，走路速度、奔跑冲刺与跳跃弧度随体型自适应缩放。
+- **🐾 符合真实猫科生物学的防打扰陪伴**
+  - **自然猫科生物节律**：内置精力稳态与晨昏性（Crepuscular）节律，全天约 **68%** 时间安静打盹（单次 1.5–3.5 分钟，早晚略精神、午后与深夜更嗜睡），醒来后自然串联发呆、理毛、翻肚皮、巡逻与偶发跑酷。
+  - **防遮挡输入框设计（零权限）**：睡觉前自动溜达到屏幕左下/右下**角落猫窝**再蜷团睡下；平时直接左键拎起、摸头与右键交互，**正在打字时自动平滑半透明并鼠标穿透**，也可按住 `⌥ Option` 临时穿透或在菜单栏一键切换「👻 始终鼠标穿透」。
+  - **窗口顶栏漫步与真实互动**：通过 `CGWindowListCopyWindowInfo` 后台感知前台应用窗口顶栏；支持真实猪咪喵叫（`meow.m4a`）、摸头挠下巴、拎起扑腾与猫科着陆缓冲、经典原毛/粉色小猪头套双皮肤以及三档体型适配。
 
 - **⌨️ 零权限全局唤出 / 隐藏快捷键**
   - 基于 macOS 原生 Carbon `RegisterEventHotKey`，**无需开启辅助功能或输入监控权限**，在任意应用和全屏窗口下均可一键触发。
@@ -61,8 +61,8 @@
 
 前往本仓库的 [**GitHub Releases**](https://github.com/yichuanwang/animated-desktop-pet/releases) 页面下载最新预编译安装包（**Universal 通用架构，同时原生支持 Apple Silicon 与 Intel Mac**，需 macOS 14.0+）：
 
-- **推荐安装方式（`.dmg`）**：下载 `ZhumiPet-v1.0.0-macOS-universal.dmg`，双击挂载后将 **`ZhumiPet.app`** 拖入 **`Applications`** 文件夹即可。
-- **免安装方式（`.zip`）**：下载 `ZhumiPet-v1.0.0-macOS-universal.zip`，解压后双击运行 **`ZhumiPet.app`**。
+- **推荐安装方式（`.dmg`）**：下载 `ZhumiPet-v1.1.0-macOS-universal.dmg`，双击挂载后将 **`ZhumiPet.app`** 拖入 **`Applications`** 文件夹即可。
+- **免安装方式（`.zip`）**：下载 `ZhumiPet-v1.1.0-macOS-universal.zip`，解压后双击运行 **`ZhumiPet.app`**。
 
 > **首次在新 Mac 上打开提示**  
 > 本应用目前使用本地 ad-hoc 签名（未经过 Apple Developer 付费公证）。首次双击若被 macOS 拦截，请**右键点击 `ZhumiPet.app` → 选择「打开」**，或在 **系统设置 → 隐私与安全性** 底部点击 **「仍要打开」** 即可正常使用。
@@ -79,6 +79,7 @@
 | **鼠标轻滑头部 / 下巴** | 触发摸头 / 挠下巴陪伴互动 |
 | **左键按住拖拽** | 拎起猪咪悬空扑腾，带钟摆惯性；松手后按物理抛物线自然落地缓冲 |
 | **右键猪咪 / 点击顶部菜单栏小猫图标** | 打开完整动作与设置菜单 |
+| **按住 `⌥ Option` 悬停猪咪** | 默认模式下临时半透明穿透点击背后输入框；开启「始终鼠标穿透」后按住 `⌥ Option` 可解锁拎起与右键 |
 
 ### 全局与菜单快捷键
 
@@ -146,10 +147,10 @@ swift Scripts/video_to_alpha.swift \
 open Build/ZhumiPet.app
 
 # 2. 构建 Universal 通用架构包（arm64 + x86_64）
-./Scripts/build_app.sh --universal --version 1.0.0
+./Scripts/build_app.sh --universal --version 1.1.0
 
 # 3. 一键打包可发布的 DMG、ZIP 及 SHA256 校验文件（输出至 Build/Release/）
-./Scripts/package_release.sh 1.0.0
+./Scripts/package_release.sh 1.1.0
 ```
 
 ---
@@ -161,6 +162,7 @@ open Build/ZhumiPet.app
 ├── Scripts/
 │   ├── build_app.sh                   # 编译二进制、生成 AppIcon.icns 并组装 Build/ZhumiPet.app
 │   ├── package_release.sh             # 一键打包 Universal .dmg / .zip 与 SHA256SUMS.txt
+│   ├── ane_repair_60fps.swift         # Apple Neural Engine 补帧、躯干稳像与 60fps Root-Motion 管线
 │   ├── video_to_alpha.swift           # 白底视频 -> 零抖动 HEVC-with-Alpha 透明 .mov 转码器
 │   ├── process_sprites.swift          # 多帧 PNG 精灵图去底与锚点对齐管线
 │   └── process_action_loops.swift     # 动作循环帧处理工具
@@ -175,7 +177,7 @@ open Build/ZhumiPet.app
 │   ├── SurfaceTracker.swift           # 屏幕底部与前台应用窗口顶栏边界追踪
 │   ├── SoundPlayer.swift              # 真实猫叫音频播放与防抖冷却控制
 │   └── Resources/
-│       ├── Clips/default/             # 17 条内置高帧率透明背景 .mov 动画
+│       ├── Clips/default/             # 18 条内置透明背景 .mov 动画（核心运动 60fps + Root-Motion）
 │       ├── Sprites/{default,pigHat}/  # 双皮肤共 74 张对齐透明 PNG 精灵图
 │       └── Sounds/meow.m4a            # 猪咪真实猫叫音频
 ├── VideoUploadRefs/                   # 16:9 纯白棚拍关键帧参考图（用于扩展新动画）

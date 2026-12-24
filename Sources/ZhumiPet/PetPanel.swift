@@ -196,9 +196,9 @@ final class PetCanvasView: NSView {
         for deck in decks {
             deck.layer.bounds = contentBounds
         }
-        updateMediaPositionAndTransform(metrics: m)
+        updateMediaPositionAndTransform(metrics: m, incomingURL: targetVideoURL)
 
-        let shW = m.width * currentPose.shadowWidthRatio
+        let shW = m.width * currentPose.shadowWidthRatio * max(0.6, min(1.2, currentScaleX))
         let shH = max(8, m.height * 0.11)
         shadowLayer.frame = CGRect(
             x: (bounds.width - shW) * 0.5,
@@ -217,8 +217,8 @@ final class PetCanvasView: NSView {
         let anchor: CGPoint
         let pos: CGPoint
         if currentAnchorTop {
-            anchor = CGPoint(x: 0.5, y: 0.85)
-            pos = CGPoint(x: midX, y: m.bottomMargin + m.height * 0.85 + currentOffsetY)
+            anchor = CGPoint(x: 0.5, y: 0.90)
+            pos = CGPoint(x: midX, y: bounds.height * 0.87 + currentOffsetY)
         } else {
             anchor = CGPoint(x: 0.5, y: 0.0)
             pos = CGPoint(x: midX, y: m.bottomMargin + currentOffsetY)
@@ -231,14 +231,26 @@ final class PetCanvasView: NSView {
         return (anchor, pos, t)
     }
 
-    private func updateMediaPositionAndTransform(metrics m: (width: CGFloat, height: CGFloat, bottomMargin: CGFloat)) {
+    private func updateMediaPositionAndTransform(
+        metrics m: (width: CGFloat, height: CGFloat, bottomMargin: CGFloat),
+        incomingURL: URL?
+    ) {
         let xform = computeMediaTransform(metrics: m)
 
-        spriteLayer.anchorPoint = xform.anchor
-        spriteLayer.position = xform.pos
-        spriteLayer.transform = xform.transform
+        // Freeze outgoing spriteLayer while a new video clip is staging to replace it
+        if incomingURL == nil {
+            spriteLayer.anchorPoint = xform.anchor
+            spriteLayer.position = xform.pos
+            spriteLayer.transform = xform.transform
+        }
 
         for deck in decks where !deck.isFadingOut {
+            // Strictly freeze outgoing activeDeck's transform while a different clip (or sprite)
+            // is staging/pre-decoding on standbyDeck — eliminates 1-2 frame backward mirror flashes
+            // (e.g. `turn -> walk`) and pre-swap scale/anchor pops (`idle -> perch`, `drag -> fall`).
+            if deck === activeDeck, deck.url != incomingURL {
+                continue
+            }
             deck.layer.anchorPoint = xform.anchor
             deck.layer.position = xform.pos
             deck.layer.transform = xform.transform
@@ -289,6 +301,21 @@ final class PetCanvasView: NSView {
         }
         let dur = CMTimeGetSeconds(item.duration)
         return (dur.isFinite && dur > 0.3) ? dur : nil
+    }
+
+    /// Returns the live GPU-synced playback timestamp of the currently visible video clip (if matching `clipName`),
+    /// allowing Root-Motion translation to stay phase-locked to the exact frame shown on screen.
+    func activeVideoPlaybackTime(forClip clipName: String) -> (time: TimeInterval, duration: TimeInterval)? {
+        guard !showingSprite,
+              activeDeck.clipName == clipName,
+              let item = activeDeck.player?.currentItem else {
+            return nil
+        }
+        let dur = CMTimeGetSeconds(item.duration)
+        let cur = CMTimeGetSeconds(item.currentTime())
+        guard dur.isFinite, dur > 0.05, cur.isFinite, cur >= 0 else { return nil }
+        let t = activeDeck.loops ? cur.truncatingRemainder(dividingBy: dur) : min(cur, dur)
+        return (t, dur)
     }
 
     /// Returns true if no looping video is active, OR the currently playing looping clip
@@ -563,7 +590,7 @@ final class PetCanvasView: NSView {
             }
             effectLayer.frame = bounds
         }
-        updateMediaPositionAndTransform(metrics: m)
+        updateMediaPositionAndTransform(metrics: m, incomingURL: resolvedVideoURL)
 
         let airborneShrink = max(0.70, 1.0 - max(0, offsetY) / (48.0 * sizeScale))
         let shW = m.width * pose.shadowWidthRatio * scaleX * airborneShrink
@@ -742,16 +769,12 @@ final class PetCanvasView: NSView {
         guard bounds.contains(local) else { return nil }
 
         let m = spriteMetrics()
-        let mediaRect = NSRect(
-            x: (bounds.width - m.width) * 0.5,
-            y: m.bottomMargin + currentOffsetY,
-            width: m.width,
-            height: m.height
-        )
-        guard mediaRect.contains(local) else { return nil }
-
-        let nx = (local.x - mediaRect.minX) / mediaRect.width
-        let ny = (local.y - mediaRect.minY) / mediaRect.height
+        let xform = computeMediaTransform(metrics: m)
+        let sx = max(0.25, currentScaleX)
+        let sy = max(0.25, currentScaleY)
+        let nx = xform.anchor.x + (local.x - xform.pos.x) / (m.width * sx)
+        let ny = xform.anchor.y + (local.y - xform.pos.y) / (m.height * sy)
+        guard nx >= 0, nx <= 1, ny >= 0, ny <= 1 else { return nil }
 
         if let clipName = activeVideoClipName, !showingSprite {
             let hit = ClipStore.shared.hitTest(
@@ -779,6 +802,9 @@ final class PetCanvasView: NSView {
     }
 
     // MARK: - Mouse Drag / Tap / Right-Click
+
+    private(set) var isContextMenuOpen: Bool = false
+    var isPointerTracking: Bool { isDragging || isContextMenuOpen }
 
     override func mouseDown(with event: NSEvent) {
         let screenPt = NSEvent.mouseLocation
@@ -828,6 +854,8 @@ final class PetCanvasView: NSView {
 
     override func rightMouseDown(with event: NSEvent) {
         guard let menu = interactionDelegate?.petContextMenu() else { return }
+        isContextMenuOpen = true
+        defer { isContextMenuOpen = false }
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
