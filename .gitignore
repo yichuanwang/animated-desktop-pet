@@ -11,4 +11,4 @@ Build/
 
 # Large intermediate raw exports & temporary upload staging
 FlowRawVideos/
-VideoUploadRefs/UploadToFlow_v2/
+VideoUploadRefs/UploadToFlow_*/

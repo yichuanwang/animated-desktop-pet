@@ -4,11 +4,23 @@ import QuartzCore
 
 final class PetPanel: NSPanel {
     static let canvasAspect: CGFloat = 1.5
+    /// Generous invisible transparent overflow around the logical cat box so scaled/wide clips
+    /// (`1.38x` turn/groom_butt, `1.28x` drag, `1.16x` full-height clips + squash bounce) NEVER clip!
+    static let panelWidthRatio: CGFloat = 1.98
+    static let panelHeightRatio: CGFloat = 1.32
+    static let bottomMarginRatio: CGFloat = 0.14
+
+    static func panelSize(forCatHeight catHeight: CGFloat) -> NSSize {
+        NSSize(
+            width: round(catHeight * panelWidthRatio),
+            height: round(catHeight * panelHeightRatio)
+        )
+    }
 
     init(height: CGFloat) {
-        let width = round(height * PetPanel.canvasAspect)
+        let size = PetPanel.panelSize(forCatHeight: height)
         super.init(
-            contentRect: NSRect(x: 300, y: 300, width: width, height: height),
+            contentRect: NSRect(x: 300, y: 300, width: size.width, height: size.height),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -25,6 +37,7 @@ final class PetPanel: NSPanel {
 
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
 }
 
 protocol PetInteractionDelegate: AnyObject {
@@ -106,8 +119,12 @@ final class PetCanvasView: NSView {
     private var currentAnchorTop: Bool = false
     private var smoothedShadowAlpha: Float = 1.0
 
+    private var catHeight: CGFloat {
+        max(80.0, bounds.height / PetPanel.panelHeightRatio)
+    }
+
     private var sizeScale: CGFloat {
-        max(0.5, bounds.height / 175.0)
+        max(0.5, catHeight / 175.0)
     }
 
     override init(frame frameRect: NSRect) {
@@ -178,11 +195,10 @@ final class PetCanvasView: NSView {
     }
 
     private func spriteMetrics() -> (width: CGFloat, height: CGFloat, bottomMargin: CGFloat) {
-        let h = bounds.height
-        let w = bounds.width
-        let spriteH = min(h * 0.88, (w * 0.96) / PetPanel.canvasAspect)
+        let h = catHeight
+        let spriteH = h * 0.88
         let spriteW = spriteH * PetPanel.canvasAspect
-        let bottomMargin = h * 0.04
+        let bottomMargin = h * PetPanel.bottomMarginRatio
         return (spriteW, spriteH, bottomMargin)
     }
 
@@ -218,10 +234,13 @@ final class PetCanvasView: NSView {
         let pos: CGPoint
         if currentAnchorTop {
             anchor = CGPoint(x: 0.5, y: 0.90)
-            pos = CGPoint(x: midX, y: bounds.height * 0.87 + currentOffsetY)
+            pos = CGPoint(x: midX, y: m.bottomMargin + catHeight * 0.98 + currentOffsetY)
         } else {
-            anchor = CGPoint(x: 0.5, y: 0.0)
-            pos = CGPoint(x: midX, y: m.bottomMargin + currentOffsetY)
+            // Anchor directly on the studio floor baseline (y = 0.04 of sprite height) so any
+            // counter-scaling (`0.82x`, `1.00x`, `1.38x`) keeps paws locked 0.0px to the floor!
+            let floorRatio: CGFloat = 0.04
+            anchor = CGPoint(x: 0.5, y: floorRatio)
+            pos = CGPoint(x: midX, y: m.bottomMargin + m.height * floorRatio + currentOffsetY)
         }
 
         let flip: CGFloat = facingRight ? 1.0 : -1.0
@@ -452,6 +471,8 @@ final class PetCanvasView: NSView {
 
         if !wasShowingSprite && outgoing.player != nil {
             outgoing.isFadingOut = true
+            // Freeze outgoing seam frame cleanly during the crossfade so it never drifts past the handoff pose!
+            outgoing.player?.pause()
             let fadeOut = CAKeyframeAnimation(keyPath: "opacity")
             fadeOut.values = [1.0, 1.0, 0.0]
             fadeOut.keyTimes = [0.0, 0.45, 1.0]
@@ -535,6 +556,7 @@ final class PetCanvasView: NSView {
 
         if outgoing.player != nil {
             outgoing.isFadingOut = true
+            outgoing.player?.pause()
             let fadeOut = CAKeyframeAnimation(keyPath: "opacity")
             fadeOut.values = [1.0, 1.0, 0.0]
             fadeOut.keyTimes = [0.0, 0.45, 1.0]
@@ -625,10 +647,11 @@ final class PetCanvasView: NSView {
 
     func spawnDustPuff(movingRight: Bool) {
         let s = sizeScale
+        let m = spriteMetrics()
         let puff = CALayer()
         let size = CGFloat.random(in: 8...14) * s
-        let startX = bounds.midX + (movingRight ? -bounds.width * 0.24 : bounds.width * 0.24)
-        let startY = bounds.height * 0.08 + CGFloat.random(in: 0...6) * s
+        let startX = bounds.midX + (movingRight ? -m.width * 0.28 : m.width * 0.28)
+        let startY = m.bottomMargin + catHeight * 0.04 + CGFloat.random(in: 0...6) * s
         puff.bounds = CGRect(x: 0, y: 0, width: size, height: size)
         puff.cornerRadius = size * 0.5
         puff.backgroundColor = NSColor(calibratedWhite: 0.94, alpha: 0.72).cgColor
@@ -673,7 +696,7 @@ final class PetCanvasView: NSView {
                     fontSize: CGFloat.random(in: 14...20) * s,
                     color: NSColor(calibratedRed: 1.0, green: 0.42, blue: 0.56, alpha: 1.0),
                     startX: self.bounds.midX + CGFloat.random(in: -26...26) * s,
-                    startY: self.bounds.height * 0.68,
+                    startY: self.spriteMetrics().bottomMargin + self.catHeight * 0.64,
                     rise: CGFloat.random(in: 34...54) * s,
                     driftX: CGFloat.random(in: -20...20) * s,
                     duration: 1.05
@@ -690,7 +713,7 @@ final class PetCanvasView: NSView {
             fontSize: CGFloat.random(in: 14...17) * s,
             color: NSColor(calibratedRed: 0.96, green: 0.44, blue: 0.54, alpha: 1.0),
             startX: bounds.midX + (facingRight ? 34 : -34) * s,
-            startY: bounds.height * 0.68,
+            startY: spriteMetrics().bottomMargin + catHeight * 0.64,
             rise: 42 * s,
             driftX: (facingRight ? 14 : -14) * s,
             duration: 1.35
@@ -704,7 +727,7 @@ final class PetCanvasView: NSView {
             fontSize: CGFloat.random(in: 12...17) * s,
             color: NSColor(calibratedRed: 0.52, green: 0.62, blue: 0.82, alpha: 0.92),
             startX: bounds.midX + (facingRight ? 26 : -26) * s,
-            startY: bounds.height * 0.54,
+            startY: spriteMetrics().bottomMargin + catHeight * 0.50,
             rise: 46 * s,
             driftX: (facingRight ? 18 : -18) * s,
             duration: 1.85
@@ -828,8 +851,13 @@ final class PetCanvasView: NSView {
         }
         if dragMoved {
             dragSamples.append((screenPt, now))
-            if dragSamples.count > 6 {
-                dragSamples.removeFirst(dragSamples.count - 6)
+            // Keep a short 140ms sliding window of recent samples for accurate release velocity
+            let cutoff = now - 0.14
+            while dragSamples.count > 2, let oldest = dragSamples.first, oldest.time < cutoff {
+                dragSamples.removeFirst()
+            }
+            if dragSamples.count > 12 {
+                dragSamples.removeFirst(dragSamples.count - 12)
             }
             interactionDelegate?.petDidDrag(toScreenPoint: screenPt)
         }
@@ -840,7 +868,7 @@ final class PetCanvasView: NSView {
         isDragging = false
 
         if dragMoved {
-            let velocity = computeReleaseVelocity()
+            let velocity = computeReleaseVelocity(at: ProcessInfo.processInfo.systemUptime)
             interactionDelegate?.petDidEndDrag(velocity: velocity)
         } else {
             if event.clickCount >= 2 {
@@ -859,16 +887,46 @@ final class PetCanvasView: NSView {
         NSMenu.popUpContextMenu(menu, with: event, for: self)
     }
 
-    private func computeReleaseVelocity() -> CGVector {
-        guard let first = dragSamples.first, let last = dragSamples.last else { return .zero }
-        let dt = last.time - first.time
-        guard dt > 0.008 else { return .zero }
-        let rawVx = (last.point.x - first.point.x) / dt
-        let rawVy = (last.point.y - first.point.y) / dt
-        let maxSpeed: CGFloat = 1100
-        return CGVector(
-            dx: max(-maxSpeed, min(maxSpeed, rawVx * 0.72)),
-            dy: max(-maxSpeed, min(maxSpeed, rawVy * 0.72))
-        )
+    private func computeReleaseVelocity(at now: TimeInterval) -> CGVector {
+        guard let last = dragSamples.last else { return .zero }
+        // If user paused holding Zhumi still for >85ms before releasing, drop straight down (no stale slingshot!)
+        let idleBeforeRelease = now - last.time
+        guard idleBeforeRelease <= 0.085 else { return .zero }
+
+        // Exponentially recency-weighted velocity across segments within the last 85ms
+        let windowStart = now - 0.085
+        var sumVx: CGFloat = 0
+        var sumVy: CGFloat = 0
+        var sumW: CGFloat = 0
+        for i in 1..<dragSamples.count {
+            let p0 = dragSamples[i - 1]
+            let p1 = dragSamples[i]
+            guard p1.time >= windowStart else { continue }
+            let segDt = p1.time - p0.time
+            guard segDt > 0.002 else { continue }
+            let age = max(0, now - p1.time)
+            let w = CGFloat(exp(-age / 0.032)) * CGFloat(segDt)
+            sumVx += ((p1.point.x - p0.point.x) / CGFloat(segDt)) * w
+            sumVy += ((p1.point.y - p0.point.y) / CGFloat(segDt)) * w
+            sumW += w
+        }
+        guard sumW > 0 else { return .zero }
+
+        // Smooth hand-off gain; decay smoothly toward zero if user slightly hesitated (40–85ms) before releasing
+        let pauseDecay: CGFloat = idleBeforeRelease > 0.035
+            ? max(0.0, CGFloat(1.0 - (idleBeforeRelease - 0.035) / 0.050))
+            : 1.0
+        var vx = (sumVx / sumW) * 0.85 * pauseDecay
+        var vy = (sumVy / sumW) * 0.85 * pauseDecay
+
+        // Clamp by vector MAGNITUDE (never per-axis!) so the launch angle matches your hand throw 1:1!
+        let maxSpeed: CGFloat = 1350
+        let speed = hypot(vx, vy)
+        if speed > maxSpeed {
+            let s = maxSpeed / speed
+            vx *= s
+            vy *= s
+        }
+        return CGVector(dx: vx, dy: vy)
     }
 }

@@ -38,13 +38,33 @@ let startSec = Double(args[3]) ?? 0.0
 let reqDur = Double(args[4]) ?? 8.0
 let targetDur = max(0.4, Double(args[5]) ?? 3.0)
 let mode = args[6]
-let looping = (mode == "loop")
+let looping = (mode == "loop" || mode == "calm-loop")
 let embedRootMotion = args.contains("--root-motion")
 let stabilizeTorso = args.contains("--stabilize-torso")
+let padFullWidth = args.contains("--pad-full-width")
+let fullHeightCrop = args.contains("--full-height")
+let peelFloorShadow = args.contains("--peel-floor-shadow")
+
+func doubleFlag(_ prefix: String, default def: Double) -> Double {
+    guard let arg = args.first(where: { $0.hasPrefix(prefix) }),
+          let v = Double(arg.replacingOccurrences(of: prefix, with: "")) else { return def }
+    return v
+}
+let extraZoom = doubleFlag("--zoom=", default: 1.0)
+let extraShiftX = doubleFlag("--shift-x=", default: 0.0)
+let extraShiftY = doubleFlag("--shift-y=", default: 0.0)
+let closeLoopFrames = max(0, Int(round(doubleFlag("--close-loop=", default: 0.0))))
 
 let outW = 768
 let outH = 512
-let targetFPS = 60.0
+let targetFPS: Double = {
+    if let fpsArg = args.first(where: { $0.hasPrefix("--fps=") }),
+       let val = Double(fpsArg.replacingOccurrences(of: "--fps=", with: "")),
+       val >= 12, val <= 120 {
+        return val
+    }
+    return 60.0
+}()
 let cs = CGColorSpaceCreateDeviceRGB()
 let ciCtx = CIContext(options: [.useSoftwareRenderer: false])
 
@@ -341,8 +361,9 @@ for i in 0..<rawLegMads.count {
     legN.sort(); fullN.sort()
     let legMed = legN.isEmpty ? rawLegMads[i] : legN[legN.count / 2]
     let fullMed = fullN.isEmpty ? rawFullMads[i] : fullN[fullN.count / 2]
-    let legR = legMed > 0.8 ? rawLegMads[i] / legMed : 1.0
-    let fullR = fullMed > 0.8 ? rawFullMads[i] / fullMed : 1.0
+    let minDropMad = (mode == "calm-loop") ? 3.5 : 0.8
+    let legR = legMed > minDropMad ? rawLegMads[i] / legMed : 1.0
+    let fullR = fullMed > minDropMad ? rawFullMads[i] / fullMed : 1.0
     let peakR = max(legR, fullR)
     if peakR > 1.44 {
         // Insert proportional ANE frames: ~2.0x gap -> 1 frame [0.5], ~2.8x double-drop -> 2 frames [0.33, 0.67]
@@ -406,7 +427,7 @@ while i < rawPBs.count {
             vals.sort()
             return vals.isEmpty ? rawFullMads[i] : vals[vals.count / 2]
         }()
-        let isSevereGlitch = (fullMedAtI > 0.8 && rawFullMads[i] / fullMedAtI >= 2.25 && i + 2 < rawPBs.count)
+        let isSevereGlitch = (mode != "calm-loop" && fullMedAtI > 0.8 && rawFullMads[i] / fullMedAtI >= 2.25 && i + 2 < rawPBs.count)
         if isSevereGlitch {
             let bridgePhases: [Float] = [0.25, 0.50, 0.75]
             let mids = synthesizeANE(from: rawPBs[i], to: rawPBs[i + 2], phases: bridgePhases, seqIndex: i)
@@ -423,6 +444,13 @@ while i < rawPBs.count {
     i += 1
 }
 print("==> [Stage 1] Repaired frame sequence: \(rawPBs.count) -> \(repairedPBs.count) frames (all multi-frame drops healed!)")
+
+if looping && closeLoopFrames > 0 && repairedPBs.count >= 8 {
+    let phases = (1...closeLoopFrames).map { Float($0) / Float(closeLoopFrames + 1) }
+    let bridge = synthesizeANE(from: repairedPBs.last!, to: repairedPBs.first!, phases: phases, seqIndex: repairedPBs.count + 10)
+    repairedPBs.append(contentsOf: bridge)
+    print("==> [Stage 1.5] Synthesized \(bridge.count) smooth ANE loop-closing frames (last -> first)!")
+}
 
 // MARK: - Stage 2: Constant-Cadence Arc-Length Resampling onto EXACT UNIFORM 60.00 FPS
 
@@ -461,6 +489,11 @@ for i in 0..<mCount {
     switch mode {
     case "loop":
         w = min(1.65, max(0.36, smoothMad[i] / mCruise))
+    case "calm-loop":
+        w = min(1.25, max(0.68, smoothMad[i] / mCruise))
+    case "bridge":
+        // Gentle velocity equalization: softly trims dead Flow stalls without fast-forwarding peak motion!
+        w = min(1.38, max(0.55, smoothMad[i] / mCruise))
     case "ramp-up":
         let env = u < 0.40 ? (0.52 + 0.48 * smoothstep(u / 0.40)) : 1.00
         w = min(1.45, max(0.28, smoothMad[i] / max(0.5, mCruise * env)))
@@ -556,8 +589,8 @@ if looping && outFrameCount >= 24 {
 
 // MARK: - Stage 3: Vision Cutout (Exact-Canvas 768x512) + Root-Motion Curve + HEVC-with-Alpha
 
-let targetCropH = CGFloat(srcH) * 0.86
-let targetCropW = targetCropH * 1.5
+let targetCropH = fullHeightCrop ? CGFloat(srcH) : (CGFloat(srcH) * 0.86)
+let targetCropW = min(CGFloat(srcW), targetCropH * 1.5)
 let cropBox = CGRect(
     x: (CGFloat(srcW) - targetCropW) * 0.5,
     y: (CGFloat(srcH) - targetCropH) * 0.5,
@@ -565,31 +598,304 @@ let cropBox = CGRect(
     height: targetCropH
 ).integral
 
-func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
+func extractRGBA(from cg: CGImage) -> [UInt8]? {
     let w = cg.width, h = cg.height
     var rgba = [UInt8](repeating: 0, count: w * h * 4)
-    guard let ctx = CGContext(
-        data: &rgba, width: w, height: h,
-        bitsPerComponent: 8, bytesPerRow: w * 4,
-        space: cs,
-        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-    ) else { return nil }
-    ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+    let ok = rgba.withUnsafeMutableBytes { raw -> Bool in
+        guard let base = raw.baseAddress,
+              let ctx = CGContext(
+                data: base, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return false }
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        return true
+    }
+    return ok ? rgba : nil
+}
+
+func makeCGImage(from rgba: inout [UInt8], width w: Int, height h: Int) -> CGImage? {
+    rgba.withUnsafeMutableBytes { raw in
+        guard let base = raw.baseAddress,
+              let ctx = CGContext(
+                data: base, width: w, height: h,
+                bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else { return nil }
+        return ctx.makeImage()
+    }
+}
+
+func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
+    let w = cg.width, h = cg.height
+    guard var rgba = extractRGBA(from: cg) else { return nil }
+
+    // Pass 1: Drop ultra-faint haze and semi-transparent neutral white-background halo pixels.
+    // Strictly capped at `a < 185` so 100% opaque snow-white fur (chin, belly, paws) is NEVER touched!
     for i in stride(from: 0, to: rgba.count, by: 4) {
         let a = Int(rgba[i + 3])
-        if a < 18 {
+        if a < 22 {
             rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0
-        } else if a < 175 {
-            let r = Int(rgba[i]) * 255 / max(1, a)
-            let g = Int(rgba[i + 1]) * 255 / max(1, a)
-            let b = Int(rgba[i + 2]) * 255 / max(1, a)
-            let spread = max(r, max(g, b)) - min(r, min(g, b))
-            if r > 224 && g > 224 && b > 224 && spread < 15 {
+        } else if a < 185 {
+            let r = min(255, Int(rgba[i]) * 255 / a)
+            let g = min(255, Int(rgba[i + 1]) * 255 / a)
+            let b = min(255, Int(rgba[i + 2]) * 255 / a)
+            let minC = min(r, min(g, b))
+            let maxC = max(r, max(g, b))
+            let spread = maxC - minC
+            let luma = (r * 299 + g * 587 + b * 114) / 1000
+            if (minC >= 224 && spread <= 14) || (a < 115 && luma >= 208 && spread <= 18) {
                 rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0
             }
         }
     }
-    return ctx.makeImage()
+
+    // Pass 2: True white-background color decontamination (nearest-opaque-fur defringe + exact alpha un-mix).
+    // Vision's soft edge pixels over #FFFFFF hold C_obs = a * C_fur + (1 - a) * 255; un-mixing eliminates
+    // glowing white outlines on dark wallpapers while keeping silky fur edges on light wallpapers!
+    let orig = rgba
+    for y in 0..<h {
+        let row = y * w
+        for x in 0..<w {
+            let p = (row + x) * 4
+            let a = Int(orig[p + 3])
+            guard a >= 22 && a < 245 else { continue }
+            let af = Double(a) / 255.0
+            let rObs = min(255.0, Double(orig[p]) / af)
+            let gObs = min(255.0, Double(orig[p + 1]) / af)
+            let bObs = min(255.0, Double(orig[p + 2]) / af)
+
+            // Exact algebraic un-mix from pure white studio background
+            let denom = max(0.30, af)
+            let rUnmix = max(0.0, min(255.0, (rObs - (1.0 - af) * 255.0) / denom))
+            let gUnmix = max(0.0, min(255.0, (gObs - (1.0 - af) * 255.0) / denom))
+            let bUnmix = max(0.0, min(255.0, (bObs - (1.0 - af) * 255.0) / denom))
+
+            // Weighted average of nearest interior opaque fur pixels within 2px radius
+            var sr = 0.0, sg = 0.0, sb = 0.0, sw = 0.0
+            let y0 = max(0, y - 2), y1 = min(h - 1, y + 2)
+            let x0 = max(0, x - 2), x1 = min(w - 1, x + 2)
+            for ny in y0...y1 {
+                let nrow = ny * w
+                let dy = ny - y
+                for nx in x0...x1 {
+                    let np = (nrow + nx) * 4
+                    let na = Int(orig[np + 3])
+                    guard na >= 242 else { continue }
+                    let dx = nx - x
+                    let wgt = 1.0 / Double(dx * dx + dy * dy)
+                    let naf = Double(na) / 255.0
+                    sr += min(255.0, Double(orig[np]) / naf) * wgt
+                    sg += min(255.0, Double(orig[np + 1]) / naf) * wgt
+                    sb += min(255.0, Double(orig[np + 2]) / naf) * wgt
+                    sw += wgt
+                }
+            }
+
+            let rClean: Double
+            let gClean: Double
+            let bClean: Double
+            if sw > 0 {
+                rClean = 0.65 * (sr / sw) + 0.35 * rUnmix
+                gClean = 0.65 * (sg / sw) + 0.35 * gUnmix
+                bClean = 0.65 * (sb / sw) + 0.35 * bUnmix
+            } else {
+                rClean = rUnmix; gClean = gUnmix; bClean = bUnmix
+            }
+
+            let blend = min(1.0, max(0.0, (245.0 - Double(a)) / 140.0))
+            let rFin = max(0.0, min(255.0, rObs * (1.0 - blend) + rClean * blend))
+            let gFin = max(0.0, min(255.0, gObs * (1.0 - blend) + gClean * blend))
+            let bFin = max(0.0, min(255.0, bObs * (1.0 - blend) + bClean * blend))
+
+            rgba[p]     = UInt8(max(0, min(255, Int(round(rFin * af)))))
+            rgba[p + 1] = UInt8(max(0, min(255, Int(round(gFin * af)))))
+            rgba[p + 2] = UInt8(max(0, min(255, Int(round(bFin * af)))))
+        }
+    }
+
+    // Pass 3: Remove tiny disconnected stray studio-floor specks without touching any connected fur!
+    var compVisited = [Bool](repeating: false, count: w * h)
+    var components: [[Int]] = []
+    let dx = [-1, 1, 0, 0], dy = [0, 0, -1, 1]
+    for idx in 0..<(w * h) {
+        if rgba[idx * 4 + 3] > 0 && !compVisited[idx] {
+            var comp: [Int] = [idx]
+            compVisited[idx] = true
+            var ch = 0
+            while ch < comp.count {
+                let c = comp[ch]; ch += 1
+                let cx = c % w, cy = c / w
+                for k in 0..<4 {
+                    let nx = cx + dx[k], ny = cy + dy[k]
+                    if nx < 0 || nx >= w || ny < 0 || ny >= h { continue }
+                    let ni = ny * w + nx
+                    if rgba[ni * 4 + 3] > 0 && !compVisited[ni] {
+                        compVisited[ni] = true
+                        comp.append(ni)
+                    }
+                }
+            }
+            components.append(comp)
+        }
+    }
+    if let maxSize = components.map({ $0.count }).max() {
+        let minKeep = max(200, maxSize / 35)
+        for comp in components where comp.count < minKeep {
+            for idx in comp {
+                let p = idx * 4
+                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0
+            }
+        }
+    }
+    return makeCGImage(from: &rgba, width: w, height: h)
+}
+
+func peelBottomFloorShadow(_ cg: CGImage) -> CGImage? {
+    let w = cg.width, h = cg.height
+    guard var rgba = extractRGBA(from: cg) else { return nil }
+
+    // Precompute un-premultiplied luma map for 3x3 flatness check: flat studio floor/shadow has near-zero
+    // local texture variance (<= 9), whereas snow-white cat fur has fine strand texture + warm tint (r > b).
+    var lumaMap = [Int](repeating: 255, count: w * h)
+    for idx in 0..<(w * h) {
+        let p = idx * 4
+        let a = Int(rgba[p + 3])
+        if a >= 20 {
+            let r = min(255, Int(rgba[p]) * 255 / a)
+            let g = min(255, Int(rgba[p + 1]) * 255 / a)
+            let b = min(255, Int(rgba[p + 2]) * 255 / a)
+            lumaMap[idx] = (r + g + b) / 3
+        }
+    }
+    func isFlatTexture(x: Int, y: Int, centerLuma: Int) -> Bool {
+        var lo = centerLuma, hi = centerLuma
+        let y0 = max(0, y - 1), y1 = min(h - 1, y + 1)
+        let x0 = max(0, x - 1), x1 = min(w - 1, x + 1)
+        for ny in y0...y1 {
+            let row = ny * w
+            for nx in x0...x1 {
+                let ni = row + nx
+                if rgba[ni * 4 + 3] < 20 { continue }
+                let lv = lumaMap[ni]
+                if lv < lo { lo = lv }
+                if lv > hi { hi = lv }
+            }
+        }
+        return (hi - lo) <= 12
+    }
+
+    // Exterior-connected BFS peel of trapped studio floor white wedges & soft gray floor drop-shadows
+    // (ONLY flat neutral/semi-transparent floor pixels — NEVER bites opaque warm snow-white paws/chin!).
+    var visited = [Bool](repeating: false, count: w * h)
+    var peeled = [Bool](repeating: false, count: w * h)
+    var q: [Int] = []
+    q.reserveCapacity(w * h / 4)
+    for idx in 0..<(w * h) {
+        if rgba[idx * 4 + 3] < 20 {
+            visited[idx] = true
+            let x = idx % w, y = idx / w
+            if (x > 0 && rgba[(idx - 1) * 4 + 3] >= 20) || (x + 1 < w && rgba[(idx + 1) * 4 + 3] >= 20) ||
+               (y > 0 && rgba[(idx - w) * 4 + 3] >= 20) || (y + 1 < h && rgba[(idx + w) * 4 + 3] >= 20) {
+                q.append(idx)
+            }
+        }
+    }
+    let dx = [-1, 1, 0, 0], dy = [0, 0, -1, 1]
+    var head = 0
+    while head < q.count {
+        let cur = q[head]; head += 1
+        let cx = cur % w, cy = cur / w
+        for k in 0..<4 {
+            let nx = cx + dx[k], ny = cy + dy[k]
+            if nx < 0 || nx >= w || ny < 0 || ny >= h { continue }
+            let ni = ny * w + nx
+            if visited[ni] { continue }
+            let p = ni * 4
+            let a = Int(rgba[p + 3])
+            guard a >= 20 else { visited[ni] = true; continue }
+            let r = min(255, Int(rgba[p]) * 255 / a)
+            let g = min(255, Int(rgba[p + 1]) * 255 / a)
+            let b = min(255, Int(rgba[p + 2]) * 255 / a)
+            let maxC = max(r, max(g, b))
+            let minC = min(r, min(g, b))
+            let chroma = maxC - minC
+            let luma = (r + g + b) / 3
+            let inLower = ny > Int(Double(h) * 0.72)
+            let isSemiFloorHaze = inLower && a < 228 && luma >= 180 && chroma <= 14
+            let isPureWhiteFloor = inLower && minC >= 226 && chroma <= 10 && isFlatTexture(x: nx, y: ny, centerLuma: luma)
+            let isFlatBottomShadow = (ny > Int(Double(h) * 0.79)) && luma >= 176 && chroma <= 12 && (r - b) <= 10 && isFlatTexture(x: nx, y: ny, centerLuma: luma)
+            if isSemiFloorHaze || isPureWhiteFloor || isFlatBottomShadow {
+                visited[ni] = true
+                peeled[ni] = true
+                q.append(ni)
+            }
+        }
+    }
+    for idx in 0..<(w * h) where peeled[idx] {
+        let p = idx * 4
+        rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0
+    }
+    // Keep ONLY main connected foreground component (eliminates stray detached shadow islands!)
+    var compVisited = [Bool](repeating: false, count: w * h)
+    var components: [[Int]] = []
+    for idx in 0..<(w * h) {
+        if rgba[idx * 4 + 3] > 0 && !compVisited[idx] {
+            var comp: [Int] = [idx]
+            compVisited[idx] = true
+            var ch = 0
+            while ch < comp.count {
+                let c = comp[ch]; ch += 1
+                let cx = c % w, cy = c / w
+                for k in 0..<4 {
+                    let nx = cx + dx[k], ny = cy + dy[k]
+                    if nx < 0 || nx >= w || ny < 0 || ny >= h { continue }
+                    let ni = ny * w + nx
+                    if rgba[ni * 4 + 3] > 0 && !compVisited[ni] {
+                        compVisited[ni] = true
+                        comp.append(ni)
+                    }
+                }
+            }
+            components.append(comp)
+        }
+    }
+    if let maxSize = components.map({ $0.count }).max() {
+        for comp in components where comp.count < max(250, maxSize / 25) {
+            for idx in comp {
+                let p = idx * 4
+                rgba[p] = 0; rgba[p + 1] = 0; rgba[p + 2] = 0; rgba[p + 3] = 0
+                peeled[idx] = true
+            }
+        }
+    }
+    // 1px soft anti-alias feather on newly exposed border
+    for y in 1..<(h - 1) {
+        for x in 1..<(w - 1) {
+            let idx = y * w + x
+            let p = idx * 4
+            let a = Int(rgba[p + 3])
+            guard a > 0 else { continue }
+            let adjPeeled = peeled[idx - 1] || peeled[idx + 1] || peeled[idx - w] || peeled[idx + w]
+            if adjPeeled {
+                let r = min(255, Int(rgba[p]) * 255 / a)
+                let g = min(255, Int(rgba[p + 1]) * 255 / a)
+                let b = min(255, Int(rgba[p + 2]) * 255 / a)
+                let luma = (r + g + b) / 3
+                let chr = max(r, max(g, b)) - min(r, min(g, b))
+                if luma > 160 && chr < 20 {
+                    let na = (a * 42) / 100
+                    rgba[p] = UInt8(r * na / 255)
+                    rgba[p + 1] = UInt8(g * na / 255)
+                    rgba[p + 2] = UInt8(b * na / 255)
+                    rgba[p + 3] = UInt8(na)
+                }
+            }
+        }
+    }
+    return makeCGImage(from: &rgba, width: w, height: h)
 }
 
 func cutoutExactCanvas(_ pb: CVPixelBuffer) -> CGImage? {
@@ -607,9 +913,49 @@ func cutoutExactCanvas(_ pb: CVPixelBuffer) -> CGImage? {
             kCIInputMaskImageKey: maskCI
         ])
         guard let fullCG = ciCtx.createCGImage(blended, from: ciInput.extent),
-              let cleaned = cleanSoftShadow(fullCG),
-              let cropped = cleaned.cropping(to: cropBox) else { return nil }
-        return cropped
+              let cleaned = cleanSoftShadow(fullCG) else { return nil }
+        let cropped: CGImage?
+        if padFullWidth {
+            // Preserve 100% of 16:9 width inside a 3:2 canvas, aligning the 90% floor line to ~96%
+            // (matching standard 0.86h exact-canvas floor baseline with zero tail/edge clipping!)
+            let padW = srcW
+            let padH = Int(round(Double(srcW) / 1.5))
+            let bottomShift = CGFloat(srcH) * 0.053
+            guard let pctx = CGContext(
+                data: nil, width: padW, height: padH,
+                bitsPerComponent: 8, bytesPerRow: padW * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return nil }
+            pctx.clear(CGRect(x: 0, y: 0, width: padW, height: padH))
+            pctx.interpolationQuality = .high
+            pctx.draw(cleaned, in: CGRect(x: 0, y: -bottomShift, width: CGFloat(srcW), height: CGFloat(srcH)))
+            cropped = pctx.makeImage()
+        } else {
+            cropped = cleaned.cropping(to: cropBox)
+        }
+        guard var baseCG = cropped else { return nil }
+        if peelFloorShadow, let peeledCG = peelBottomFloorShadow(baseCG) {
+            baseCG = peeledCG
+        }
+        if abs(extraZoom - 1.0) > 1e-4 || abs(extraShiftX) > 1e-4 || abs(extraShiftY) > 1e-4 {
+            let bw = baseCG.width, bh = baseCG.height
+            guard let actx = CGContext(
+                data: nil, width: bw, height: bh,
+                bitsPerComponent: 8, bytesPerRow: bw * 4,
+                space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) else { return baseCG }
+            actx.clear(CGRect(x: 0, y: 0, width: bw, height: bh))
+            actx.interpolationQuality = .high
+            let dw = CGFloat(bw) * CGFloat(extraZoom)
+            let dh = CGFloat(bh) * CGFloat(extraZoom)
+            // Anchor around bottom-center floor line (y = 0.04 * bh) + explicit fractional shifts
+            let dx = (CGFloat(bw) - dw) * 0.5 + CGFloat(extraShiftX) * CGFloat(bw)
+            let floorY = CGFloat(bh) * 0.04
+            let dy = floorY - floorY * CGFloat(extraZoom) + CGFloat(extraShiftY) * CGFloat(bh)
+            actx.draw(baseCG, in: CGRect(x: dx, y: dy, width: dw, height: dh))
+            return actx.makeImage()
+        }
+        return baseCG
     } catch {
         return nil
     }
@@ -636,12 +982,7 @@ do {
     let cw = cutouts[0].width, ch = cutouts[0].height
     let byteCount = cw * ch * 4
     let bufs: [[UInt8]] = cutouts.map { cg in
-        var b = [UInt8](repeating: 0, count: byteCount)
-        if let ctx = CGContext(data: &b, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 4,
-                               space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: cw, height: ch))
-        }
-        return b
+        extractRGBA(from: cg) ?? [UInt8](repeating: 0, count: byteCount)
     }
     let cnt = bufs.count
     var cleanedPixels = 0
@@ -675,9 +1016,7 @@ do {
                 }
             }
         }
-        if changed, let ctx = CGContext(data: &cur, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 4,
-                                        space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
-           let newCG = ctx.makeImage() {
+        if changed, let newCG = makeCGImage(from: &cur, width: cw, height: ch) {
             cutouts[i] = newCG
         }
     }
@@ -693,9 +1032,12 @@ func computeRootMotion(cutouts: [CGImage], fps: Double, looping: Bool) -> [Doubl
     frames.reserveCapacity(cutouts.count)
     for (idx, cg) in cutouts.enumerated() {
         var rgba = [UInt8](repeating: 0, count: sw * sh * 4)
-        if let ctx = CGContext(data: &rgba, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
-            ctx.interpolationQuality = .medium
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+        rgba.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress,
+               let ctx = CGContext(data: base, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4, space: cs, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) {
+                ctx.interpolationQuality = .medium
+                ctx.draw(cg, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+            }
         }
         var maxY = 0
         for y in stride(from: sh - 1, through: 0, by: -1) {
@@ -894,7 +1236,7 @@ writer.startWriting()
 writer.startSession(atSourceTime: .zero)
 
 let timescale: Int32 = 12000
-let exact60Step: Int64 = 200 // EXACT 200 / 12000 = 1/60s = 2x 120Hz ProMotion refreshes!
+let exactFrameStep = Int64(round(Double(timescale) / targetFPS)) // 60fps -> 200, 30fps -> 400 (exact integer divisors of 120Hz!)
 
 for (idx, cg) in cutouts.enumerated() {
     while !writerInput.isReadyForMoreMediaData { Thread.sleep(forTimeInterval: 0.003) }
@@ -915,7 +1257,7 @@ for (idx, cg) in cutouts.enumerated() {
         ctx.draw(cg, in: CGRect(x: 0, y: 0, width: outW, height: outH))
     }
     CVPixelBufferUnlockBaseAddress(pb, [])
-    let pts = CMTime(value: Int64(idx) * exact60Step, timescale: timescale)
+    let pts = CMTime(value: Int64(idx) * exactFrameStep, timescale: timescale)
     if !adaptor.append(pb, withPresentationTime: pts) {
         fputs("ERROR appending frame \(idx): \(writer.error?.localizedDescription ?? "unknown")\n", stderr)
         break
@@ -936,4 +1278,4 @@ _ = try FileManager.default.replaceItemAt(dstURL, withItemAt: tmpURL)
 let attrs = try? FileManager.default.attributesOfItem(atPath: outputPath)
 let kb = ((attrs?[.size] as? Int64) ?? 0) / 1024
 let outDur = Double(cutouts.count) / targetFPS
-print("==> SUCCESS! Wrote ANE-repaired exact 60.00fps clip: \(outputPath) (\(kb) KB, \(cutouts.count)f, \(String(format: "%.2f", outDur))s @ 60.00fps)")
+print("==> SUCCESS! Wrote ANE-repaired exact \(String(format: "%.2f", targetFPS))fps clip: \(outputPath) (\(kb) KB, \(cutouts.count)f, \(String(format: "%.2f", outDur))s @ \(String(format: "%.2f", targetFPS))fps)")

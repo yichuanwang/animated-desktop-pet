@@ -10,7 +10,7 @@ APP_BUNDLE="$BUILD_DIR/$APP_NAME.app"
 ICON_SRC="$PROJECT_DIR/Sources/ZhumiPet/Resources/Sprites/default/idle.png"
 
 UNIVERSAL=0
-VERSION="1.1.0"
+VERSION="1.2.0"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --universal)

@@ -23,6 +23,7 @@ enum PetPose: String, CaseIterable {
     case perch, perch2, perch3, perch4
     case drag, drag2, drag3, drag4
     case fall
+    case fallDive = "fall_dive"
     case land1, land2
     case belly, belly2, belly3, belly4
     case sleep
@@ -60,13 +61,17 @@ enum PetPose: String, CaseIterable {
         case .default:
             switch self {
             case .drag, .drag2, .drag3, .drag4:
-                return 1.24
+                return 1.42
             case .perch, .perch2, .perch3, .perch4:
                 return 0.72
             case .sleep:
                 return 0.82
+            case .walk1, .walk2, .walk3, .walk4, .walk5, .walk6:
+                return 0.94
             case .fall:
-                return 0.92
+                return 1.14
+            case .fallDive:
+                return 1.28
             default:
                 return 1.0
             }
@@ -86,7 +91,7 @@ enum PetPose: String, CaseIterable {
 
     var showsGroundShadow: Bool {
         switch self {
-        case .drag, .drag2, .drag3, .drag4, .fall, .perch, .perch2, .perch3, .perch4:
+        case .drag, .drag2, .drag3, .drag4, .fall, .fallDive, .perch, .perch2, .perch3, .perch4:
             return false
         default:
             return true

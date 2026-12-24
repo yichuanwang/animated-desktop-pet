@@ -21,13 +21,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if defaults.object(forKey: "ZhumiAllowWindowPerching") != nil {
             engine.allowWindowPerching = defaults.bool(forKey: "ZhumiAllowWindowPerching")
         }
-        if defaults.object(forKey: "ZhumiChaseCursor") != nil {
-            engine.chaseCursorEnabled = defaults.bool(forKey: "ZhumiChaseCursor")
-        }
         if let savedSkin = defaults.string(forKey: "ZhumiPetSkin"),
            let skin = PetSkin(rawValue: savedSkin) {
             engine.currentSkin = skin
         }
+        // Chase-cursor entry is hidden for now; ensure stale saved state stays off.
+        engine.chaseCursorEnabled = false
 
         setupStatusBar()
         setupGlobalHotKey()
@@ -65,7 +64,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func buildActionMenu() -> NSMenu {
         let menu = NSMenu()
 
-        let toggleTitle = engine.isHidden ? "🐱 唤出猪咪" : "🙈 隐藏猪咪"
+        let toggleTitle = engine.isHidden ? "🐱 唤出" : "🙈 隐藏"
         let shortcut = GlobalHotKeyManager.shared.currentShortcut
         let toggleItem = NSMenuItem(
             title: toggleTitle,
@@ -78,68 +77,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        let shortcutHint = shortcut?.displayString ?? "未设置"
-        let hotKeyItem = NSMenuItem(
-            title: "⌨️ 设置唤出/隐藏快捷键…  \(shortcutHint)",
-            action: #selector(openHotKeySettings),
-            keyEquivalent: ""
-        )
-        hotKeyItem.target = self
-        menu.addItem(hotKeyItem)
-
         menu.addItem(.separator())
 
-        let speakItem = NSMenuItem(title: "🗣️ 叫猪咪说话", action: #selector(speakMeow), keyEquivalent: "t")
+        let speakItem = NSMenuItem(title: "🗣️ 喵一声", action: #selector(speakMeow), keyEquivalent: "t")
         speakItem.target = self
         menu.addItem(speakItem)
 
-        let perchItem = NSMenuItem(title: "🪟 趴到当前窗口顶栏", action: #selector(perchOnFrontWindow), keyEquivalent: "p")
+        let perchItem = NSMenuItem(title: "🪟 趴窗口", action: #selector(perchOnFrontWindow), keyEquivalent: "p")
         perchItem.target = self
         menu.addItem(perchItem)
 
-        let walkItem = NSMenuItem(title: "🐾 优雅走猫步溜达", action: #selector(walkAround), keyEquivalent: "w")
+        let walkItem = NSMenuItem(title: "🐾 散步", action: #selector(walkAround), keyEquivalent: "w")
         walkItem.target = self
         menu.addItem(walkItem)
 
-        let runItem = NSMenuItem(title: "💨 来一趟猫猫跑酷", action: #selector(runZoomies), keyEquivalent: "r")
+        let runItem = NSMenuItem(title: "💨 跑酷", action: #selector(runZoomies), keyEquivalent: "r")
         runItem.target = self
         menu.addItem(runItem)
 
-        let chaseItem = NSMenuItem(title: "🐭 追鼠标玩", action: #selector(toggleChaseCursor), keyEquivalent: "m")
-        chaseItem.target = self
-        chaseItem.state = engine.chaseCursorEnabled ? .on : .off
-        menu.addItem(chaseItem)
-
-        let napItem = NSMenuItem(title: "😴 哄猪咪蜷团打盹", action: #selector(takeNap), keyEquivalent: "s")
+        let napItem = NSMenuItem(title: "😴 打盹", action: #selector(takeNap), keyEquivalent: "s")
         napItem.target = self
         menu.addItem(napItem)
 
-        let groomItem = NSMenuItem(title: "🛁 看猪咪抬爪洗脸", action: #selector(groomNow), keyEquivalent: "g")
+        let groomItem = NSMenuItem(title: "🛁 理毛", action: #selector(groomNow), keyEquivalent: "g")
         groomItem.target = self
         menu.addItem(groomItem)
 
-        let bellyItem = NSMenuItem(title: "🐾 看猪咪翻肚皮踩奶", action: #selector(bellyNow), keyEquivalent: "b")
+        let bellyItem = NSMenuItem(title: "💗 翻肚皮", action: #selector(bellyNow), keyEquivalent: "b")
         bellyItem.target = self
         menu.addItem(bellyItem)
 
-        let pigItem = NSMenuItem(title: "🐷 戴上粉色小猪头套", action: #selector(togglePigHat), keyEquivalent: "h")
+        let ipadItem = NSMenuItem(title: "📱 刷平板", action: #selector(watchTablet), keyEquivalent: "i")
+        ipadItem.target = self
+        menu.addItem(ipadItem)
+
+        let pigItem = NSMenuItem(title: "🐷 小猪头套", action: #selector(togglePigHat), keyEquivalent: "h")
         pigItem.target = self
         pigItem.state = engine.isWearingPigHat ? .on : .off
         menu.addItem(pigItem)
 
-        let summonItem = NSMenuItem(title: "🎯 呼唤到屏幕中央", action: #selector(summonCenter), keyEquivalent: "c")
+        let summonItem = NSMenuItem(title: "🎯 回到中央", action: #selector(summonCenter), keyEquivalent: "c")
         summonItem.target = self
         menu.addItem(summonItem)
 
         menu.addItem(.separator())
 
-        let ghostToggle = NSMenuItem(title: "👻 始终鼠标穿透", action: #selector(toggleAlwaysClickThrough), keyEquivalent: "")
+        let ghostToggle = NSMenuItem(title: "鼠标穿透", action: #selector(toggleAlwaysClickThrough), keyEquivalent: "")
         ghostToggle.target = self
         ghostToggle.state = engine.alwaysClickThroughEnabled ? .on : .off
-        ghostToggle.toolTip = "开启后鼠标靠近即半透明穿透（按住 ⌥ Option 仍可拎起/右键）；关闭时平时可直接拎起和右键，打字时或按住 ⌥ Option 自动穿透"
+        ghostToggle.toolTip = "默认关闭（随时可直接点击、拎起、右键）；开启后鼠标靠近即半透明穿透，按住 ⌥ Option 仍可拎起/右键"
         menu.addItem(ghostToggle)
 
-        let windowToggle = NSMenuItem(title: "允许跳上其他应用窗口", action: #selector(toggleWindowPerching), keyEquivalent: "")
+        let windowToggle = NSMenuItem(title: "跳上窗口", action: #selector(toggleWindowPerching), keyEquivalent: "")
         windowToggle.target = self
         windowToggle.state = engine.allowWindowPerching ? .on : .off
         menu.addItem(windowToggle)
@@ -153,13 +142,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.state = engine.sizePreset == preset ? .on : .off
             sizeMenu.addItem(item)
         }
-        let sizeRoot = NSMenuItem(title: "猪咪体型大小", action: nil, keyEquivalent: "")
+        let sizeRoot = NSMenuItem(title: "体型大小", action: nil, keyEquivalent: "")
         sizeRoot.submenu = sizeMenu
         menu.addItem(sizeRoot)
 
+        let shortcutHint = shortcut?.displayString ?? "未设置"
+        let hotKeyItem = NSMenuItem(
+            title: "快捷键…",
+            action: #selector(openHotKeySettings),
+            keyEquivalent: ""
+        )
+        hotKeyItem.target = self
+        hotKeyItem.toolTip = "设置全局唤出/隐藏快捷键（当前：\(shortcutHint)）"
+        menu.addItem(hotKeyItem)
+
         menu.addItem(.separator())
 
-        let quitItem = NSMenuItem(title: "退出猪咪", action: #selector(quitApp), keyEquivalent: "q")
+        let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
 
@@ -213,6 +212,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func bellyNow() {
         engine.bellyKneadNow()
+        rebuildStatusMenu()
+    }
+
+    @objc private func watchTablet() {
+        engine.watchTabletNow()
         rebuildStatusMenu()
     }
 

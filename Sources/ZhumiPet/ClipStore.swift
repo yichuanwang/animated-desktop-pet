@@ -7,12 +7,20 @@ enum ClipSlot: String, CaseIterable {
     case run
     case turn
     case groom
+    case groomSlouch = "groom_slouch"
+    case groomButt = "groom_butt"
+    case ipad
     case perch
     case drag
     case fall
+    case wallClimb = "wall_climb"
     case land
+    case landSoft = "land_soft"
+    case landHigh = "land_high"
+    case landDive = "land_dive"
     case belly
     case sleep
+    case sleepSide = "sleep_side"
     case meow
 }
 

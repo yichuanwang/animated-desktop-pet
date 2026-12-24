@@ -9,7 +9,7 @@
 [![macOS](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white)](https://github.com/yichuanwang/animated-desktop-pet/releases)
 [![Architecture](https://img.shields.io/badge/Arch-Apple%20Silicon%20%26%20Intel-blue)](#安装与下载)
 [![Swift](https://img.shields.io/badge/Swift-AppKit%20%7C%20AVFoundation-F05138?logo=swift&logoColor=white)](#从源码构建与打包)
-[![Release](https://img.shields.io/badge/Release-v1.1.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/tag/v1.1.0)
+[![Release](https://img.shields.io/badge/Release-v1.2.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/tag/v1.2.0)
 
 <br />
 
@@ -40,15 +40,16 @@
 
 ## ✨ 核心亮点
 
-- **🎬 电影级透明背景视频引擎（HEVC with Alpha · 60fps 零抽帧）**
-  - 内置 **18 条透明背景 `.mov` 动画**：涵盖 **10 个主动作**（待机、走猫步、狂奔跑酷、撞墙 180° 转身、猫科落地、趴窗顶栏、拎起扑腾、翻肚皮踩奶、蜷团睡觉、抬爪洗脸）与 **8 条姿态过渡桥**（`idle ↔ walk ↔ run`、`idle ↔ sleep`、`idle ↔ belly`）。
-  - **Apple Neural Engine 补帧与恒定 60fps**：7 条核心运动与步态过渡片段经 `Scripts/ane_repair_60fps.swift` 自动修复丢帧、高通躯干稳像并重采样为精确 `60.00fps`，搭配 `120Hz CADisplayLink` 硬件垂直同步与后台窗口扫描，彻底消除步态抽帧与卡顿。
-  - **Root-Motion 物理贴地防漂移**：提取真实爪垫触地速度曲线内嵌至 `.mov` 元数据，与 `AVPlayer` 实时帧时钟锁相，配合双轨 A/B 预解码切换与全姿态统一视觉比例，走路奔跑绝不滑冰漂移。
+- **🎬 电影级透明背景视频引擎（HEVC with Alpha · 全量 34 段零白边零出画）**
+  - 内置 **34 条透明背景 `.mov` 动画**：涵盖 **17 个主动作**（待机、走猫步、狂奔跑酷、撞墙 180° 转身、高墙头朝下抓爬、三档高度感知猫科落地 `land_soft/land/land_high` + 高墙陡俯冲前爪着地 `land_dive`、趴窗顶栏、拎起扑腾、翻肚皮踩奶、蜷团睡 + 侧躺横睡、抬爪洗脸 + 佛系大爷坐舔后脚 + 抬腿清理屁股、刷平板看金鱼）与 **17 条无缝姿态过渡桥**。
+  - **Apple Neural Engine 补帧与 120Hz 整除帧率**：全部 34 段动画统一采用精确 `60.00fps`（运动/跃落）或 `30.00fps`（静息），零 VFR 抖动；内置**纯白背景色去污染解混（de-halo）**与底部阴影剥离，暗色窗口下无白边、无影棚灰影粘连；扩大透明渲染画布并全量校准头身尺寸，任何模式与过渡均无出画裁切与体型缩放。
+  - **真实牛顿抛物线与猫科下墙生物力学**：移除空中水平黏滞阻力，采用 Velocity-Verlet 抛物线物理；甩向屏幕左右边缘时猪咪会抓壁头朝下快速攀爬，在离地高处后爪锚墙、脊柱与双前腿陡峭拉长下探并俯冲跃下（`wall_climb → wall_climb_to_fall → fall_dive → land_dive`），实现前爪先着地屈肘缓冲、后腿顺势摆落的真实猫科落地动作。
+  - **Root-Motion 物理贴地防漂移**：提取真实爪垫触地速度曲线内嵌至 `.mov` 元数据，与 `AVPlayer` 实时帧时钟锁相，配合 `120Hz CADisplayLink` 硬件垂直同步与双轨 A/B 预解码切换，走路奔跑绝不滑冰漂移。
 
-- **🐾 符合真实猫科生物学的防打扰陪伴**
-  - **自然猫科生物节律**：内置精力稳态与晨昏性（Crepuscular）节律，全天约 **68%** 时间安静打盹（单次 1.5–3.5 分钟，早晚略精神、午后与深夜更嗜睡），醒来后自然串联发呆、理毛、翻肚皮、巡逻与偶发跑酷。
-  - **防遮挡输入框设计（零权限）**：睡觉前自动溜达到屏幕左下/右下**角落猫窝**再蜷团睡下；平时直接左键拎起、摸头与右键交互，**正在打字时自动平滑半透明并鼠标穿透**，也可按住 `⌥ Option` 临时穿透或在菜单栏一键切换「👻 始终鼠标穿透」。
-  - **窗口顶栏漫步与真实互动**：通过 `CGWindowListCopyWindowInfo` 后台感知前台应用窗口顶栏；支持真实猪咪喵叫（`meow.m4a`）、摸头挠下巴、拎起扑腾与猫科着陆缓冲、经典原毛/粉色小猪头套双皮肤以及三档体型适配。
+- **🐾 符合真实猫科生物学的轻量陪伴**
+  - **自然猫科生物节律**：内置精力稳态与晨昏性（Crepuscular）节律，全天约 **68%** 时间安静打盹（单次 1.5–3.5 分钟，早晚略精神、午后与深夜更嗜睡），醒来后自然串联发呆、多种理毛、翻肚皮、刷平板、巡逻与偶发跑酷（且清理屁股后有概率直接一歪身倒头侧睡）。
+  - **清爽交互与可选鼠标穿透**：默认关闭鼠标穿透，随时可直接左键拎起、单击喵叫、摸头与右键精简菜单；需要办公防遮挡时可在菜单勾选「鼠标穿透」（靠近自动半透明穿透，按住 `⌥ Option` 仍可随时拎起与右键），睡觉前也会自动溜达到屏幕角落猫窝。
+  - **窗口顶栏漫步与真实互动**：通过 `CGWindowListCopyWindowInfo` 后台感知前台应用窗口顶栏；支持真实猪咪喵叫（`meow.m4a`）、摸头挠下巴、拎起扑腾、经典原毛/粉色小猪头套双皮肤以及三档体型适配。
 
 - **⌨️ 零权限全局唤出 / 隐藏快捷键**
   - 基于 macOS 原生 Carbon `RegisterEventHotKey`，**无需开启辅助功能或输入监控权限**，在任意应用和全屏窗口下均可一键触发。
@@ -61,8 +62,8 @@
 
 前往本仓库的 [**GitHub Releases**](https://github.com/yichuanwang/animated-desktop-pet/releases) 页面下载最新预编译安装包（**Universal 通用架构，同时原生支持 Apple Silicon 与 Intel Mac**，需 macOS 14.0+）：
 
-- **推荐安装方式（`.dmg`）**：下载 `ZhumiPet-v1.1.0-macOS-universal.dmg`，双击挂载后将 **`ZhumiPet.app`** 拖入 **`Applications`** 文件夹即可。
-- **免安装方式（`.zip`）**：下载 `ZhumiPet-v1.1.0-macOS-universal.zip`，解压后双击运行 **`ZhumiPet.app`**。
+- **推荐安装方式（`.dmg`）**：下载 `ZhumiPet-v1.2.0-macOS-universal.dmg`，双击挂载后将 **`ZhumiPet.app`** 拖入 **`Applications`** 文件夹即可。
+- **免安装方式（`.zip`）**：下载 `ZhumiPet-v1.2.0-macOS-universal.zip`，解压后双击运行 **`ZhumiPet.app`**。
 
 > **首次在新 Mac 上打开提示**  
 > 本应用目前使用本地 ad-hoc 签名（未经过 Apple Developer 付费公证）。首次双击若被 macOS 拦截，请**右键点击 `ZhumiPet.app` → 选择「打开」**，或在 **系统设置 → 隐私与安全性** 底部点击 **「仍要打开」** 即可正常使用。
@@ -77,20 +78,19 @@
 | --- | --- |
 | **单击猪咪** | 播放真实猪咪猫叫、冒出小爱心与「喵~」气泡（打盹时会优雅伸懒腰醒来） |
 | **鼠标轻滑头部 / 下巴** | 触发摸头 / 挠下巴陪伴互动 |
-| **左键按住拖拽** | 拎起猪咪悬空扑腾，带钟摆惯性；松手后按物理抛物线自然落地缓冲 |
-| **右键猪咪 / 点击顶部菜单栏小猫图标** | 打开完整动作与设置菜单 |
-| **按住 `⌥ Option` 悬停猪咪** | 默认模式下临时半透明穿透点击背后输入框；开启「始终鼠标穿透」后按住 `⌥ Option` 可解锁拎起与右键 |
+| **左键按住拖拽** | 拎起猪咪悬空扑腾，带钟摆惯性；松手后按真实牛顿抛物线落地，甩向屏幕边缘还会抓墙攀爬并在高处拉长身体陡峭俯冲跃下 |
+| **右键猪咪 / 点击顶部菜单栏小猫图标** | 打开精简动作与设置菜单 |
+| **开启「鼠标穿透」后按住 `⌥ Option`** | 默认关闭穿透（直接点击/拖拽/右键）；开启「鼠标穿透」后鼠标靠近即半透明穿透，按住 `⌥ Option` 可临时解锁拎起与右键 |
 
 ### 全局与菜单快捷键
 
 | 快捷键 | 功能 | 说明 |
 | --- | --- | --- |
 | **`⌥⌘Z`**（可自定义） | 唤出 / 隐藏猪咪 | **系统级全局生效**，在菜单中点击「⌨️ 设置唤出/隐藏快捷键…」即可随时改键 |
-| `⌘T` | 叫猪咪说话 | 菜单展开时触发 |
-| `⌘P` | 趴到当前窗口顶栏 | 自动寻找并跳上前台窗口边缘 |
-| `⌘W` / `⌘R` | 优雅走猫步 / 来一趟猫猫跑酷 | 含起步、变速、刹停平滑过渡 |
-| `⌘M` | 追鼠标玩 | 开启/关闭逗猫追指针模式 |
-| `⌘S` / `⌘G` / `⌘B` | 蜷团打盹 / 抬爪洗脸 / 翻肚皮踩奶 | 触发对应高帧率透明视频动作 |
+| `⌘T` | 喵一声 | 播放真实猪咪猫叫 |
+| `⌘P` | 趴窗口 | 自动寻找并跳上前台窗口边缘 |
+| `⌘W` / `⌘R` | 散步 / 跑酷 | 含起步、变速、刹停平滑过渡 |
+| `⌘S` / `⌘G` / `⌘B` / `⌘I` | 打盹 / 理毛 / 翻肚皮 / 刷平板 | 触发对应动作（打盹含蜷团/侧睡，理毛含洗脸/舔脚/清理屁股） |
 | `⌘H` | 戴上 / 摘下粉色小猪头套 | 实时切换双皮肤 |
 | `⌘C` | 呼唤到屏幕中央 | 猪咪从屏幕上方落回视野中央 |
 | `⌘Q` | 退出猪咪 | 干净停止并退出应用 |
@@ -147,10 +147,10 @@ swift Scripts/video_to_alpha.swift \
 open Build/ZhumiPet.app
 
 # 2. 构建 Universal 通用架构包（arm64 + x86_64）
-./Scripts/build_app.sh --universal --version 1.1.0
+./Scripts/build_app.sh --universal --version 1.2.0
 
 # 3. 一键打包可发布的 DMG、ZIP 及 SHA256 校验文件（输出至 Build/Release/）
-./Scripts/package_release.sh 1.1.0
+./Scripts/package_release.sh 1.2.0
 ```
 
 ---
@@ -177,8 +177,8 @@ open Build/ZhumiPet.app
 │   ├── SurfaceTracker.swift           # 屏幕底部与前台应用窗口顶栏边界追踪
 │   ├── SoundPlayer.swift              # 真实猫叫音频播放与防抖冷却控制
 │   └── Resources/
-│       ├── Clips/default/             # 18 条内置透明背景 .mov 动画（核心运动 60fps + Root-Motion）
-│       ├── Sprites/{default,pigHat}/  # 双皮肤共 74 张对齐透明 PNG 精灵图
+│       ├── Clips/default/             # 34 条内置透明背景 .mov 动画（零白边/零出画 + 60fps/30fps + Root-Motion）
+│       ├── Sprites/{default,pigHat}/  # 双皮肤共 75 张对齐透明 PNG 精灵图（含 fall_dive.png）
 │       └── Sounds/meow.m4a            # 猪咪真实猫叫音频
 ├── VideoUploadRefs/                   # 16:9 纯白棚拍关键帧参考图（用于扩展新动画）
 └── VIDEO_GUIDE.md                     # 透明视频生成与转码接入指南
