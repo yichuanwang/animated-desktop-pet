@@ -1,0 +1,95 @@
+{
+  "schemaVersion": 2,
+  "id": "zhumi-pighat",
+  "species": "cat",
+  "displayName": "🐷 猪咪小猪帽",
+  "shortName": "小猪猪咪",
+  "order": 1,
+  "ui": {
+    "statusBarSymbol": "cat.fill",
+    "statusBarEmoji": "🐷",
+    "voiceBubbles": ["喵~", "哼唧♡", "咪~"],
+    "actions": {
+      "speak": "🗣️ 喵一声",
+      "perch": "🪟 趴窗口",
+      "walk": "🐾 散步",
+      "run": "💨 跑酷",
+      "nap": "😴 打盹",
+      "groom": "🛁 理毛",
+      "belly": "💗 翻肚皮",
+      "tablet": "📱 刷平板"
+    }
+  },
+  "sound": {
+    "voiceFile": "meow.m4a",
+    "defaultVolume": 0.72,
+    "pitchRange": [0.96, 1.05]
+  },
+  "treat": {
+    "label": "🐟 喂条小鱼干",
+    "clip": "eat_fish",
+    "banner": "🐟 小鱼干真香~",
+    "ownerFeedbackTemplate": "🐟 {actor} 给你的{pet}喂了条小鱼干"
+  },
+  "customActions": [
+    {
+      "id": "groom",
+      "title": "🛁 理毛",
+      "clip": "groom",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [10, 15],
+      "weight": 0.18,
+      "allowOnWindow": true,
+      "allowLateNight": true,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "g",
+      "fallbackPose": "groom",
+      "requiresClip": false
+    },
+    {
+      "id": "belly",
+      "title": "💗 翻肚皮",
+      "clip": "belly",
+      "hub": "lying",
+      "loop": true,
+      "durationRange": [9, 15],
+      "weight": 0.12,
+      "allowOnWindow": true,
+      "allowLateNight": true,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "b",
+      "fallbackPose": "belly",
+      "requiresClip": false
+    }
+  ],
+  "capabilities": {
+    "windowPerch": true,
+    "wallClimb": false,
+    "groom": true,
+    "belly": true,
+    "tablet": false,
+    "sleepZzzVariants": ["sleep"]
+  },
+  "behavior": {
+    "baseWalkSpeed": 82,
+    "baseRunSpeed": 215,
+    "sleepPressureBias": 0.0,
+    "crepuscularHours": [[7, 10], [19, 23]]
+  },
+  "rendering": {
+    "defaultGroundHang": 0.032,
+    "poseScales": {
+      "perch": 0.76,
+      "sleep": 0.84,
+      "belly": 1.12
+    },
+    "poseHangs": {
+      "perch": 0.154,
+      "belly": 0.020,
+      "sleep": 0.020,
+      "run": 0.028,
+      "land": 0.026
+    }
+  }
+}

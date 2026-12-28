@@ -1,7 +1,7 @@
-# 猪咪 24fps 电影级透明视频指南（Google Flow / Veo / Omni）
+# PawMate 透明视频制作指南（Google Flow / Omni）
 
-`ZhumiPet` 已内置 **macOS 原生硬件解码 HEVC-with-Alpha（透明背景视频）引擎**。  
-只要把在 Google Flow（或可灵 / 即梦）生成的纯白底视频转码放入对应目录，猪咪就会自动以 **24fps 电影级丝滑动画** 运行，完全无需改代码！
+`PawMate`（萌爪桌宠）内置 **macOS 原生硬件解码 HEVC-with-Alpha（透明背景视频）引擎**。  
+推荐使用自动化流水线 [`Scripts/generate_petpack/README.md`](Scripts/generate_petpack/README.md) 制作任意猫/狗宠物包；本文档保留猪咪（英短小猫）的参考生成模板。
 
 ---
 
@@ -54,17 +54,17 @@
 # 例：把走路 / 奔跑 / 翻肚皮 / 待机等循环视频转入桌宠
 swift Scripts/video_to_alpha.swift \
   ~/Downloads/你的视频.mp4 \
-  "$HOME/Library/Application Support/ZhumiPet/Clips/default/walk.mov" \
+  "$HOME/Library/Application Support/PawMate/Pets/<pack-id>/Clips/walk.mov" \
   0 8.0 24 --exact-canvas
 
-# 例：把猫科落地单次视频转入桌宠
+# 例：把落地单次视频转入桌宠
 swift Scripts/video_to_alpha.swift \
   ~/Downloads/你的落地视频.mp4 \
-  "$HOME/Library/Application Support/ZhumiPet/Clips/default/land.mov" \
+  "$HOME/Library/Application Support/PawMate/Pets/<pack-id>/Clips/land.mov" \
   0 1.5 24 --exact-canvas
 ```
 
-转码完成后，将 `.mov` 放入 `Sources/ZhumiPet/Resources/Clips/default/`（或运行期覆盖目录 `~/Library/Application Support/ZhumiPet/Clips/default/`），重新打包或重启 App 即可生效。
+转码完成后，将 `.mov` 放入 `Sources/PawMate/Resources/Pets/<pack-id>/Clips/`（或用户目录 `~/Library/Application Support/PawMate/Pets/<pack-id>/Clips/`），重新打包或热加载即可生效。
 
 ### 支持的动作与过渡桥接文件名
 - **9 个主动作**：`idle.mov`、`walk.mov`、`run.mov`、`land.mov`、`perch.mov`、`drag.mov`、`belly.mov`、`sleep.mov`、`groom.mov`

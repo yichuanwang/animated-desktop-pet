@@ -2,17 +2,17 @@
 import PackageDescription
 
 let package = Package(
-    name: "ZhumiPet",
+    name: "PawMate",
     platforms: [
         .macOS(.v14)
     ],
     products: [
-        .executable(name: "ZhumiPet", targets: ["ZhumiPet"])
+        .executable(name: "PawMate", targets: ["PawMate"])
     ],
     targets: [
         .executableTarget(
-            name: "ZhumiPet",
-            path: "Sources/ZhumiPet",
+            name: "PawMate",
+            path: "Sources/PawMate",
             exclude: [
                 "Resources"
             ],
@@ -21,7 +21,8 @@ let package = Package(
                 .linkedFramework("QuartzCore"),
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("AVFoundation"),
-                .linkedFramework("Carbon")
+                .linkedFramework("Carbon"),
+                .linkedFramework("Network")
             ]
         )
     ]

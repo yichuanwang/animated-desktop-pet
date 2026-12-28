@@ -3,44 +3,48 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.3.0}"
+VERSION="${1:-1.4.0}"
 TAG="v${VERSION#v}"
 CLEAN_VERSION="${VERSION#v}"
 
 RELEASE_DIR="$PROJECT_DIR/Build/Release"
-APP_BUNDLE="$PROJECT_DIR/Build/ZhumiPet.app"
+APP_BUNDLE="$PROJECT_DIR/Build/PawMate.app"
+GUEST_BUNDLE="$PROJECT_DIR/Build/PawMateGuest.app"
 STAGE_DIR="$RELEASE_DIR/dmg-staging"
-DMG_NAME="ZhumiPet-${TAG}-macOS-universal.dmg"
-ZIP_NAME="ZhumiPet-${TAG}-macOS-universal.zip"
+DMG_NAME="PawMate-${TAG}-macOS-universal.dmg"
+ZIP_NAME="PawMate-${TAG}-macOS-universal.zip"
+GUEST_DMG_NAME="PawMateGuest-${TAG}-macOS-universal.dmg"
 DMG_PATH="$RELEASE_DIR/$DMG_NAME"
 ZIP_PATH="$RELEASE_DIR/$ZIP_NAME"
+GUEST_DMG_PATH="$RELEASE_DIR/$GUEST_DMG_NAME"
 
 "$SCRIPT_DIR/build_app.sh" --universal --version "$CLEAN_VERSION"
+"$SCRIPT_DIR/build_app.sh" --universal --guest-only --version "$CLEAN_VERSION"
 
 echo "==> Verifying universal binary and signature..."
-lipo -info "$APP_BUNDLE/Contents/MacOS/ZhumiPet"
+lipo -info "$APP_BUNDLE/Contents/MacOS/PawMate"
 codesign --verify --deep --strict "$APP_BUNDLE"
 
 echo "==> Auditing binary for SwiftPM Bundle.module / hardcoded build paths..."
-if strings "$APP_BUNDLE/Contents/MacOS/ZhumiPet" | grep -E "ZhumiPet_ZhumiPet\.bundle|could not load resource bundle|$PROJECT_DIR" >/dev/null; then
+if strings "$APP_BUNDLE/Contents/MacOS/PawMate" | grep -E "PawMate_PawMate\.bundle|ZhumiPet_ZhumiPet\.bundle|could not load resource bundle|$PROJECT_DIR" >/dev/null; then
   echo "ERROR: Release binary still contains SwiftPM resource bundle or hardcoded build-machine paths!" >&2
-  strings "$APP_BUNDLE/Contents/MacOS/ZhumiPet" | grep -E "ZhumiPet_ZhumiPet\.bundle|could not load resource bundle|$PROJECT_DIR" | head -n 10 >&2
+  strings "$APP_BUNDLE/Contents/MacOS/PawMate" | grep -E "PawMate_PawMate\.bundle|ZhumiPet_ZhumiPet\.bundle|could not load resource bundle|$PROJECT_DIR" | head -n 10 >&2
   exit 1
 fi
 
 echo "==> Running isolated standalone smoke test (clean HOME & /tmp working dir)..."
-SMOKE_DIR="$(mktemp -d /tmp/zhumipet-smoke.XXXXXX)"
+SMOKE_DIR="$(mktemp -d /tmp/pawmate-smoke.XXXXXX)"
 SMOKE_HOME="$SMOKE_DIR/home"
 mkdir -p "$SMOKE_HOME"
-cp -R "$APP_BUNDLE" "$SMOKE_DIR/ZhumiPet.app"
+cp -R "$APP_BUNDLE" "$SMOKE_DIR/PawMate.app"
 SMOKE_LOG="$SMOKE_DIR/smoke.log"
 (
   cd /tmp
-  HOME="$SMOKE_HOME" "$SMOKE_DIR/ZhumiPet.app/Contents/MacOS/ZhumiPet" >"$SMOKE_LOG" 2>&1 &
+  HOME="$SMOKE_HOME" "$SMOKE_DIR/PawMate.app/Contents/MacOS/PawMate" >"$SMOKE_LOG" 2>&1 &
   SMOKE_PID=$!
   sleep 2
   if ! kill -0 "$SMOKE_PID" 2>/dev/null; then
-    echo "ERROR: Standalone ZhumiPet.app exited/crashed prematurely during smoke test!" >&2
+    echo "ERROR: Standalone PawMate.app exited/crashed prematurely during smoke test!" >&2
     cat "$SMOKE_LOG" >&2
     exit 1
   fi
@@ -64,10 +68,10 @@ echo "==> Creating $ZIP_NAME..."
 ditto -c -k --sequesterRsrc --keepParent "$APP_BUNDLE" "$ZIP_PATH"
 
 echo "==> Creating $DMG_NAME..."
-cp -R "$APP_BUNDLE" "$STAGE_DIR/ZhumiPet.app"
+cp -R "$APP_BUNDLE" "$STAGE_DIR/PawMate.app"
 ln -s /Applications "$STAGE_DIR/Applications"
 hdiutil create \
-  -volname "ZhumiPet ${TAG}" \
+  -volname "PawMate ${TAG}" \
   -srcfolder "$STAGE_DIR" \
   -ov \
   -format UDZO \
@@ -75,8 +79,21 @@ hdiutil create \
   "$DMG_PATH" >/dev/null
 rm -rf "$STAGE_DIR"
 
+echo "==> Creating $GUEST_DMG_NAME..."
+mkdir -p "$STAGE_DIR"
+cp -R "$GUEST_BUNDLE" "$STAGE_DIR/PawMateGuest.app"
+ln -s /Applications "$STAGE_DIR/Applications"
+hdiutil create \
+  -volname "PawMateGuest ${TAG}" \
+  -srcfolder "$STAGE_DIR" \
+  -ov \
+  -format UDZO \
+  -imagekey zlib-level=9 \
+  "$GUEST_DMG_PATH" >/dev/null
+rm -rf "$STAGE_DIR"
+
 echo "==> Generating SHA256SUMS.txt..."
-(cd "$RELEASE_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" > SHA256SUMS.txt)
+(cd "$RELEASE_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" "$GUEST_DMG_NAME" > SHA256SUMS.txt)
 
 echo "==> Release artifacts ready:"
 ls -lh "$RELEASE_DIR"

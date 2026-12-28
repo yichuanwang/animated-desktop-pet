@@ -1,0 +1,551 @@
+{
+  "species": "dog",
+  "version": 2,
+  "description": "Domestic Dog PetPack template (diurnal energetic schedule, canine biomechanics, meaty bone treat, dog-specific custom actions: pant_wag, shake_paw, play_bow, shake_fur, play_ball).",
+  "studioStyle": {
+    "backgroundRule": "Pure seamless solid #FFFFFF bright studio white background with soft natural overhead daylight, subtle soft ambient contact shadow directly beneath the dog's paws only, NO props, NO furniture, NO leash/collar additions not in reference, NO room edges, NO watermarks, NO text, NO borders, NO dark vignette.",
+    "framingRule": "Full-body shot with generous pure-white margin around the dog's head, ears, snout, paws, and full wagging tail (nothing cropped at any frame edge), consistent eye-level camera distance, 16:9 horizontal framing.",
+    "identityLock": "Preserve the exact dog from the reference image(s): identical breed, exact coat color, fur length and markings, ear shape (floppy or upright), snout and nose shape, eye expression, body build, and tail shape."
+  },
+  "manifestDefaults": {
+    "species": "dog",
+    "order": 110,
+    "ui": {
+      "statusBarSymbol": "dog.fill",
+      "statusBarEmoji": "🐶",
+      "voiceBubbles": ["汪~", "汪汪♡", "呜~"],
+      "actions": {
+        "speak": "🗣️ 汪一声",
+        "perch": "🪟 趴窗口",
+        "walk": "🐾 遛弯",
+        "run": "💨 撒欢跑",
+        "nap": "😴 趴着打盹",
+        "groom": "🐶 吐舌摇尾",
+        "belly": "🤸 邀请玩耍",
+        "tablet": "🎾 玩网球"
+      }
+    },
+    "sound": {
+      "defaultVolume": 0.72,
+      "pitchRange": [0.95, 1.06]
+    },
+    "treat": {
+      "label": "🦴 喂根肉骨头",
+      "clip": "eat_bone",
+      "banner": "🦴 肉骨头真香~",
+      "ownerFeedbackTemplate": "🦴 {actor} 给你的{pet}喂了根肉骨头"
+    },
+    "capabilities": {
+      "windowPerch": false,
+      "wallClimb": false,
+      "groom": false,
+      "belly": false,
+      "tablet": false,
+      "sleepZzzVariants": ["sleep"]
+    },
+    "behavior": {
+      "baseWalkSpeed": 94,
+      "baseRunSpeed": 245,
+      "sleepPressureBias": -0.08,
+      "crepuscularHours": [[8, 12], [16, 21]],
+      "sleepDurations": {
+        "active": [60, 120],
+        "midday": [80, 155],
+        "lateNight": [125, 220]
+      },
+      "weights": {
+        "idle": 0.16,
+        "perch": 0.0,
+        "jumpUpActive": 0.0,
+        "jumpUpDefault": 0.0,
+        "groom": 0.0,
+        "belly": 0.0,
+        "walk": 0.34,
+        "runActive": 0.18,
+        "runMidday": 0.06,
+        "runLateNight": 0.01,
+        "tabletActive": 0.0,
+        "tabletDefault": 0.0
+      }
+    },
+    "rendering": {
+      "defaultFacing": "left",
+      "defaultGroundHang": 0.045,
+      "fullHeightOffsetY": -0.070,
+      "poseScales": {
+        "drag": 1.35,
+        "sleep": 1.0,
+        "walk": 1.0
+      },
+      "poseHangs": {
+        "sleep": 0.020,
+        "run": 0.028,
+        "land": 0.026
+      }
+    }
+  },
+  "customActions": [
+    {
+      "id": "pant_wag",
+      "title": "🐶 吐舌摇尾",
+      "clip": "pant_wag",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [8, 15],
+      "weight": 0.20,
+      "activeWeight": 0.26,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 110,
+      "keyEquivalent": "p",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "shake_paw",
+      "title": "🐾 坐下握手",
+      "clip": "shake_paw",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [6, 8],
+      "weight": 0.14,
+      "activeWeight": 0.16,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "k",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "play_bow",
+      "title": "🤸 邀请玩耍",
+      "clip": "play_bow",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [6, 8],
+      "weight": 0.15,
+      "activeWeight": 0.22,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 95,
+      "keyEquivalent": "b",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "howl",
+      "title": "🐺 仰天嗷呜",
+      "clip": "howl",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [6, 8],
+      "weight": 0.12,
+      "activeWeight": 0.15,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 115,
+      "keyEquivalent": "a",
+      "fallbackPose": "idle",
+      "requiresClip": true,
+      "playVoice": true,
+      "voiceBubble": "嗷呜~"
+    },
+    {
+      "id": "shake_fur",
+      "title": "💦 甩甩毛",
+      "clip": "shake_fur",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [5, 7],
+      "weight": 0.10,
+      "allowOnWindow": false,
+      "allowLateNight": true,
+      "energyDrainSeconds": 130,
+      "keyEquivalent": "d",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "play_ball",
+      "title": "🎾 玩网球",
+      "clip": "play_ball",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [12, 22],
+      "weight": 0.12,
+      "activeWeight": 0.18,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 100,
+      "keyEquivalent": "i",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "belly_dog",
+      "title": "💗 躺地露肚皮",
+      "clip": "belly_dog",
+      "hub": "lying",
+      "loop": true,
+      "durationRange": [9, 15],
+      "weight": 0.08,
+      "allowOnWindow": false,
+      "allowLateNight": true,
+      "energyDrainSeconds": 140,
+      "keyEquivalent": "l",
+      "fallbackPose": "sleep",
+      "requiresClip": true
+    }
+  ],
+  "keyframes": {
+    "idle": {
+      "tier": "mvp",
+      "base": "refs",
+      "prompt": "Studio photograph of the exact dog from the reference image(s), sitting upright neatly in a friendly three-quarter left-facing seated pose, front paws planted neatly together on the floor, mouth gently closed or soft calm smile, alert warm eyes looking slightly left, tail resting behind to the right. {identityLock} {framingRule} {backgroundRule}"
+    },
+    "walk_start": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Using the exact dog, coat color, ear shape, lighting, camera distance, and scale from Image 1, show the dog standing in clean full side profile trotting happily to the left mid-stride on all four paws, head held cheerfully looking left, tail held up comfortably behind. Keep the entire dog and tail well inside the 16:9 frame with pure white margin all around. {backgroundRule}"
+    },
+    "sleep": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Using the exact dog, coat color, lighting, camera distance, and scale from Image 1, show the dog lying down peacefully resting on the floor in a classic dog nap pose facing three-quarter left, front paws stretched neatly forward with chin resting softly on its front paws, eyes gently closed. Keep exact same floor baseline and scale as Image 1. {backgroundRule}"
+    },
+    "treat_start": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Keep the exact dog from Image 1 in the EXACT same seated pose, size, scale, camera distance, and position on the pure seamless white background. Add one clearly visible, chunky appetizing cream-and-roasted-brown meaty dog bone biscuit treat (classic bone silhouette, about 1.4x the width of the dog's front paws) resting cleanly on the white floor right in front of the dog's front paws. The dog looks eagerly down toward the bone treat. Keep everything else identical to Image 1. {backgroundRule}"
+    },
+    "play_ball": {
+      "tier": "full",
+      "base": "idle",
+      "prompt": "Keep the exact dog from Image 1 at the same scale and studio lighting, seated eagerly leaning slightly forward facing left toward one bright neon-yellow fuzzy tennis ball resting on the white floor right in front of its paws. The dog's bright eyes stay focused playfully on the tennis ball. {backgroundRule}"
+    },
+    "belly_dog": {
+      "tier": "full",
+      "base": "idle",
+      "prompt": "Using the exact dog, coat color, lighting, camera distance, and scale from Image 1, show the dog lying playfully on its back/side exposing its belly with happy relaxed expression, front paws curled softly upward, asking for belly rubs. {backgroundRule}"
+    },
+    "run_start": {
+      "tier": "mvp",
+      "base": "walk_start",
+      "prompt": "Using the exact dog, coat color, lighting, and camera distance from Image 1, show the dog in a full-profile joyful canine double-suspension gallop moving to the left, both front legs reaching forward together, both hind legs kicked back dynamically, ears flying back, mouth open in an ecstatic grin, and tail perked behind. Keep entire outstretched dog well inside frame margins on all four sides. {backgroundRule}"
+    },
+    "run_start_right": {
+      "tier": "mvp",
+      "base": "run_start",
+      "prompt": "Create an exact horizontal mirror-flipped version of Image 1 so the exact same dog is sprinting joyfully to the RIGHT instead of left, keeping identical gallop pose, coat markings, scale, camera distance, vertical position, and generous pure-white margins on all four sides. {backgroundRule}"
+    }
+  },
+  "clips": [
+    {
+      "name": "idle",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "fallbackSprite": "idle",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog breathes softly, blinks warmly once or twice, gives a subtle curious slight head tilt and ear perk, and gently wags its tail once or twice while keeping its paws planted in place, returning smoothly to the exact starting pose. No camera movement, no scene cuts, no extra objects, silent."
+    },
+    {
+      "name": "walk",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 6,
+      "mode": "loop",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left"],
+      "hub": "standing",
+      "fallbackSprite": "walk",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless continuous trotting cycle. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The dog trots happily in place to the left with brisk, natural rhythmic canine diagonal gait, bouncing ears gently and wagging tail cheerfully while staying centered horizontally in frame. Realistic dog leg anatomy, no camera pan, no scene cuts."
+    },
+    {
+      "name": "sleep",
+      "tier": "mvp",
+      "firstKeyframe": "sleep",
+      "lastKeyframe": "sleep",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "lying",
+      "fallbackSprite": "sleep",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless peaceful loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Lying with its chin resting softly on its front paws, the dog sleeps deeply with slow calm chest breathing and tiny relaxed nose/ear twitch, returning identically to the starting pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "petted",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "fallbackSprite": "petted",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog delights in an invisible affectionate head rub: it relaxes its ears back, squints its eyes into a huge blissful canine grin with happy panting smile, leans its head lovingly upward into the air while wagging its tail enthusiastically, then settles smoothly back into the exact starting seated pose. No visible human hand, no camera movement, no scene cuts."
+    },
+    {
+      "name": "eat_bone",
+      "tier": "mvp",
+      "firstKeyframe": "treat_start",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--keep-props", "--trim-static-ends"],
+      "hub": "seated",
+      "calibrateToIdle": true,
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting with the clearly visible chunky dog bone biscuit resting right in front of its paws, the seated dog happily wags its tail, lowers its snout eagerly, chomps and crunches through the entire bone treat enthusiastically until it is completely eaten and gone from the floor, then raises its head, licks its nose cheerfully, and returns cleanly to the exact final seated pose with nothing left on the floor. No camera zoom or movement, no scene cuts."
+    },
+    {
+      "name": "pant_wag",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless joyful loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Sitting happily in place, the dog opens its mouth in a big cheerful dog smile with pink tongue out panting gently, eyes sparkling with joy, ears lively, and tail wagging enthusiastically side-to-side, then smoothly closes its mouth returning to the exact starting seated pose. Keep full tail comfortably inside frame, no camera movement, no scene cuts."
+    },
+    {
+      "name": "shake_paw",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog eagerly lifts one front paw cleanly up and forward in a classic canine 'shake hands' gesture, holds the paw politely in mid-air for two seconds with bright hopeful eyes and a gentle tail wag, then smoothly lowers its paw back onto the floor returning to the exact starting seated pose. No visible human hand, realistic canine paw anatomy, no camera movement, no scene cuts."
+    },
+    {
+      "name": "play_bow",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. From its seated pose, the dog springs playfully into a classic canine play bow: front elbows and chest drop low onto the white floor while hindquarters stay raised high with tail wagging excitedly and happy open-mouth grin, holds the playful bounce briefly, then pops smoothly back into the exact starting seated pose. Keep entire dog inside frame, no camera movement, no scene cuts."
+    },
+    {
+      "name": "idle_to_walk",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.9,
+      "mode": "ramp-up",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time natural speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog rises smoothly onto all four paws and steps happily forward into the exact left-facing trotting pose of the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "walk_to_idle",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.8,
+      "mode": "ramp-down",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time natural speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The trotting dog slows gently, plants its front paws, and sits obediently down matching the exact seated pose of the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "walk_to_run",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.4,
+      "mode": "ramp-up",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time FULL-SPEED acceleration — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The trotting dog lowers its head eagerly, opens its mouth in a joyful grin, kicks off powerfully with its hind legs, and accelerates smoothly into the exact airborne double-suspension gallop final frame. No camera pan, no scene cuts."
+    },
+    {
+      "name": "run_to_walk",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.6,
+      "mode": "ramp-down",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time natural deceleration — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The sprinting dog lands smoothly, eases out of its gallop stride by stride, lifts its head cheerfully, and settles smoothly into the exact left-facing trotting final frame. No camera pan, no scene cuts."
+    },
+    {
+      "name": "idle_to_sleep",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "sleep",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.8,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog yawns softly, stretches its front paws forward, lowers its belly smoothly onto the floor, rests its chin on its paws, and closes its eyes matching the exact final sleeping pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "sleep_to_idle",
+      "tier": "mvp",
+      "firstKeyframe": "sleep",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.8,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "lying",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The sleeping dog opens its eyes, lifts its head cheerfully, pulls its front paws back, and pushes upright into the exact seated pose of the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "run",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.0,
+      "mode": "loop",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle"],
+      "hub": "standing",
+      "fallbackSprite": "run",
+      "prompt": "Real-time FULL-SPEED high-energy sprint — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The dog sprints flat-out to the left in an authentic rapid canine double-suspension rotary gallop (about 2.5 bounds/sec), alternating between flat horizontal airborne stretch (front legs far forward, hind legs straight back, head thrust low) and deep coiled-spring gather (spine arched strongly, all four paws bunched/crossed beneath the belly). Stay centered in frame, no camera pan, no scene cuts."
+    },
+    {
+      "name": "run_turn",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start_right",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.5,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time FULL-SPEED athletic dog zoomies — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its left-facing gallop, the dog plants its front paws to brake sharply, whips its head and body cleanly 180 degrees through the FRONT view with a playful juke (strictly ONE tail at all times), digs in, and explodes straight into the exact right-facing airborne gallop final frame. Stay centered inside frame, no camera pan, no scene cuts."
+    },
+    {
+      "name": "zoomie_spin",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.7,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time FULL-SPEED joyful dog zoomies — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Landing with a playful bounce from its left sprint, the dog performs ONE clean tight enthusiastic 360-degree full-body spin in place (strictly ONE tail and 4 legs on every frame), drops into a cheeky bouncy play-bow fakeout, and springs straight back into the exact left-facing airborne gallop final frame. Stay centered in frame, no camera pan, no scene cuts."
+    },
+    {
+      "name": "step_up",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.55,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time crisp energetic speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its seated pose, the dog perks its ears up eagerly, rises quickly onto its paws with a brief crouch, performs ONE neat athletic little upward step-up hop onto an invisible low curb (lifting both front paws cleanly up and forward first, then springing its hind legs cleanly up to meet them in a lively little hop), lands softly on all four paws, and settles smoothly back into the exact final seated pose. Stay centered horizontally inside generous white margins on all four sides, no visible step/box/props, no camera movement, no scene cuts."
+    },
+    {
+      "name": "step_down",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.55,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time crisp energetic speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its seated pose, the dog leans slightly forward looking down cheerfully, rises onto its paws, performs ONE neat nimble little downward hop off an invisible low curb (reaching both front paws smoothly forward and down first, then hopping its hind legs neatly down behind them), absorbs the soft landing cleanly on all four paws, and settles smoothly back into the exact final seated pose. Stay centered horizontally inside generous white margins on all four sides, no visible step/box/props, no camera movement, no scene cuts."
+    },
+    {
+      "name": "howl",
+      "tier": "full",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Sitting neatly in place, the dog tilts its head and snout high upward toward the sky, puckers its bearded mouth into a cute round 'O' shape, and lets out an expressive joyful little wolf howl with chest swelling gently and ears relaxed back, then lowers its head happily back down and returns smoothly to the exact starting seated pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "shake_fur",
+      "tier": "full",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 5,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog performs a classic crisp full-body canine fur shake starting from its head and flapping ears rippling down its shoulders and back, then blinks refreshed and settles neatly back into the exact starting seated pose. No water droplets, no camera movement, no scene cuts."
+    },
+    {
+      "name": "play_ball",
+      "tier": "full",
+      "firstKeyframe": "play_ball",
+      "lastKeyframe": "play_ball",
+      "durationSeconds": 8,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--keep-props"],
+      "hub": "seated",
+      "calibrateToIdle": true,
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless playful loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Focused eagerly on the bright neon-yellow tennis ball right in front of its paws, the dog happily bats and nudges the ball gently forward and back with its front paw and nose while wagging its tail enthusiastically, keeping the ball right near its paws and returning smoothly to the exact starting frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "belly_dog",
+      "tier": "full",
+      "firstKeyframe": "belly_dog",
+      "lastKeyframe": "belly_dog",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "lying",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Lying playfully on its back/side exposing its belly, the happy dog wiggles gently, paddles its curled front paws affectionately in the air with a cheerful dog grin, and settles smoothly back to the starting pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "turn",
+      "tier": "full",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 3,
+      "mode": "natural",
+      "fps": 30,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated dog eagerly spins around cleanly on its paws with a cheerful wag and settles back neatly into the exact final seated pose. No camera movement, no scene cuts."
+    }
+  ]
+}

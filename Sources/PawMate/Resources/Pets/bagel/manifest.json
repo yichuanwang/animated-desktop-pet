@@ -1,0 +1,196 @@
+{
+  "species": "dog",
+  "order": 110,
+  "ui": {
+    "statusBarSymbol": "dog.fill",
+    "statusBarEmoji": "🐶",
+    "voiceBubbles": [
+      "嗷呜~",
+      "汪~",
+      "汪汪♡"
+    ],
+    "actions": {
+      "speak": "🗣️ 嗷呜一声",
+      "perch": "🪟 趴窗口",
+      "walk": "🐾 遛弯",
+      "run": "💨 撒欢跑",
+      "nap": "😴 趴着打盹",
+      "groom": "🐶 吐舌摇尾",
+      "belly": "🤸 邀请玩耍",
+      "tablet": "🎾 玩网球"
+    }
+  },
+  "sound": {
+    "defaultVolume": 0.72,
+    "pitchRange": [
+      0.95,
+      1.06
+    ],
+    "voiceFile": "howl.m4a"
+  },
+  "treat": {
+    "label": "🦴 喂根肉骨头",
+    "clip": "eat_bone",
+    "banner": "🦴 肉骨头真香~",
+    "ownerFeedbackTemplate": "🦴 {actor} 给你的{pet}喂了根肉骨头"
+  },
+  "capabilities": {
+    "windowPerch": false,
+    "wallClimb": false,
+    "groom": false,
+    "belly": false,
+    "tablet": false,
+    "sleepZzzVariants": [
+      "sleep"
+    ]
+  },
+  "behavior": {
+    "baseWalkSpeed": 94,
+    "baseRunSpeed": 245,
+    "sleepPressureBias": -0.08,
+    "crepuscularHours": [
+      [
+        8,
+        12
+      ],
+      [
+        16,
+        21
+      ]
+    ],
+    "sleepDurations": {
+      "active": [
+        60,
+        120
+      ],
+      "midday": [
+        80,
+        155
+      ],
+      "lateNight": [
+        125,
+        220
+      ]
+    },
+    "weights": {
+      "idle": 0.16,
+      "perch": 0.0,
+      "jumpUpActive": 0.0,
+      "jumpUpDefault": 0.0,
+      "groom": 0.0,
+      "belly": 0.0,
+      "walk": 0.34,
+      "runActive": 0.18,
+      "runMidday": 0.06,
+      "runLateNight": 0.01,
+      "tabletActive": 0.0,
+      "tabletDefault": 0.0
+    }
+  },
+  "rendering": {
+    "defaultFacing": "left",
+    "defaultGroundHang": 0.037,
+    "fullHeightOffsetY": -0.07,
+    "runStrideCount": 5,
+    "poseScales": {
+      "drag": 1.35,
+      "sleep": 1.0,
+      "walk": 1.0
+    },
+    "poseHangs": {
+      "sleep": 0.02,
+      "run": 0.028,
+      "land": 0.026
+    },
+    "fullHeightClips": [],
+    "clipScales": {},
+    "clipOffsetsY": {},
+    "fullHeightRootMotionMult": {
+      "run": 0.78
+    }
+  },
+  "schemaVersion": 2,
+  "id": "bagel",
+  "displayName": "🐶 贝果",
+  "shortName": "贝果",
+  "customActions": [
+    {
+      "id": "pant_wag",
+      "title": "🐶 吐舌摇尾",
+      "clip": "pant_wag",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [
+        8,
+        15
+      ],
+      "weight": 0.2,
+      "activeWeight": 0.26,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 110,
+      "keyEquivalent": "p",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "shake_paw",
+      "title": "🐾 坐下握手",
+      "clip": "shake_paw",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        6,
+        8
+      ],
+      "weight": 0.14,
+      "activeWeight": 0.16,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "k",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "play_bow",
+      "title": "🤸 邀请玩耍",
+      "clip": "play_bow",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        6,
+        8
+      ],
+      "weight": 0.15,
+      "activeWeight": 0.22,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 95,
+      "keyEquivalent": "b",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "howl",
+      "title": "🐺 仰天嗷呜",
+      "clip": "howl",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        6,
+        8
+      ],
+      "weight": 0.12,
+      "activeWeight": 0.15,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 115,
+      "keyEquivalent": "a",
+      "fallbackPose": "idle",
+      "requiresClip": true,
+      "playVoice": true,
+      "voiceBubble": "嗷呜~"
+    }
+  ]
+}

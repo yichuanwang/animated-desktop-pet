@@ -1,22 +1,24 @@
-# Pet Pack Specification (v1)
+# Pet Pack Specification (v2)
 
-ZhumiPet uses a convention-driven **Pet Pack** architecture so any animal or character (another cat, dog, corgi, bunny, bird, etc.) can be added with **zero Swift code edits**.
+PawMate uses a convention-driven **Pet Pack** architecture so any animal or character (cat, dog, corgi, bunny, bird, etc.) can be added with **zero Swift code edits**.
 
 ## 1. Directory Structure
 
 Drop any `<pack-id>/` folder into either:
 - **User drop-in folder (highest priority, no recompile needed)**:
-  `~/Library/Application Support/ZhumiPet/Pets/<pack-id>/`
+  `~/Library/Application Support/PawMate/Pets/<pack-id>/`
 - **Bundled packs**:
-  `Sources/ZhumiPet/Resources/Pets/<pack-id>/`
+  `Sources/PawMate/Resources/Pets/<pack-id>/`
+- **Auto-synced visiting pets cache (managed automatically by `VisitPackSync`)**:
+  `~/Library/Application Support/PawMate/VisitorCache/<pack-id>/`
 
 ```text
 <pack-id>/
 ├── manifest.json          # Identity, UI labels, capabilities, behavior weights & rendering curves
 ├── Clips/                 # Optional transparent HEVC-with-Alpha `.mov` clips (30fps or 60fps)
-│   ├── idle.mov           # Core loops: idle, walk, run, turn, sleep, sleep_side, groom, belly, perch, drag, wall_climb, ipad
-│   ├── jump_up.mov        # One-shots: jump_up, jump_down, land_soft, land, land_high, land_dive
-│   └── <from>_to_<to>.mov # Auto-discovered transition bridges (e.g. idle_to_walk.mov, perch_to_idle.mov)
+│   ├── idle.mov           # Core loops: idle, walk, run, turn, sleep, sleep_side, groom, belly, perch, drag, wall_climb, ipad, pant_wag
+│   ├── step_up.mov        # One-shots: step_up, step_down, jump_up, jump_down, land_soft, land, land_high, land_dive, run_turn, zoomie_spin, petted, eat_*
+│   └── <from>_to_<to>.mov # Auto-discovered transition bridges (e.g. idle_to_walk.mov, walk_to_run.mov, sleep_to_idle.mov)
 ├── Sprites/               # Transparent `.png` fallback & airborne keyframes (`idle.png`, `fall.png`, `jump_up.png`, ...)
 └── Sounds/                # Optional pet voice audio (`voice.m4a` / `voice.wav` / `meow.m4a`)
 ```

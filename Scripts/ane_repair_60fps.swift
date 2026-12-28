@@ -44,6 +44,11 @@ let stabilizeTorso = args.contains("--stabilize-torso")
 let padFullWidth = args.contains("--pad-full-width")
 let fullHeightCrop = args.contains("--full-height")
 let peelFloorShadow = args.contains("--peel-floor-shadow")
+let nativeFramesOnly = args.contains("--native-frames")
+let smoothAlpha = args.contains("--smooth-alpha")
+let keepProps = args.contains("--keep-props")
+let facingLeft = args.contains("--facing-left")
+let trimStaticEnds = args.contains("--trim-static-ends")
 
 func doubleFlag(_ prefix: String, default def: Double) -> Double {
     guard let arg = args.first(where: { $0.hasPrefix(prefix) }),
@@ -174,18 +179,38 @@ func computeFullMAD(_ a: [UInt8], _ b: [UInt8]) -> Double {
 
 var thumbs = rawPBs.map { thumbRGB($0) }
 let origFirstThumb = thumbs[0]
+let origLastThumb = thumbs.last!
 
-// Drop exact duplicate static head/tail frames in loop mode (e.g. walk.mp4 f0==f1 and f190==f191)
+// Drop frozen Flow end-cap frames while staying strictly pose-locked to the canonical first/last keyframes!
+// - Fast locomotion loops (`mode == "loop"`) and `--trim-static-ends` clips trim up to 64 static head/tail frames
+//   using the 80th-percentile active motion scale (`p80Full`), guarded by `poseDriftMax = 2.4` so endpoint IoU stays >=98.5%!
+// - Quiet breathing loops without `--trim-static-ends` only drop up to 4 exact duplicate frames.
 var dropH = 0, dropT = 0
-if looping {
-    let initMads = (0..<(thumbs.count - 1)).map { computeFullMAD(thumbs[$0], thumbs[$0 + 1]) }
-    let medFull = max(1.0, initMads.sorted()[initMads.count / 2])
-    while rawPBs.count > 24 && computeFullMAD(thumbs[0], thumbs[1]) < 0.16 * medFull && dropH < 4 {
+let initMads = (0..<max(0, thumbs.count - 1)).map { computeFullMAD(thumbs[$0], thumbs[$0 + 1]) }
+let sortedInit = initMads.sorted()
+let medFull = sortedInit.isEmpty ? 1.0 : max(0.5, sortedInit[sortedInit.count / 2])
+let p80Full = sortedInit.isEmpty ? 1.0 : max(1.0, sortedInit[Int(Double(sortedInit.count - 1) * 0.80)])
+if looping || trimStaticEnds {
+    let aggressiveTrim = trimStaticEnds || (mode == "loop")
+    let maxDrop = aggressiveTrim ? 64 : 4
+    let stepThresh = aggressiveTrim ? max(0.65, (mode == "loop" ? 0.18 : 0.16) * p80Full) : (0.16 * medFull)
+    let poseDriftMax = aggressiveTrim ? 2.4 : 1.8
+    while rawPBs.count > 24 && dropH < maxDrop
+            && computeFullMAD(thumbs[0], thumbs[1]) < stepThresh
+            && computeFullMAD(origFirstThumb, thumbs[1]) < poseDriftMax {
         rawPBs.removeFirst(); thumbs.removeFirst(); dropH += 1
     }
-    while rawPBs.count > 24 && computeFullMAD(thumbs[thumbs.count - 2], thumbs[thumbs.count - 1]) < 0.16 * medFull && dropT < 4 {
+    while rawPBs.count > 24 && dropT < maxDrop
+            && computeFullMAD(thumbs[thumbs.count - 2], thumbs[thumbs.count - 1]) < stepThresh
+            && computeFullMAD(origLastThumb, thumbs[thumbs.count - 2]) < poseDriftMax {
         rawPBs.removeLast(); thumbs.removeLast(); dropT += 1
     }
+    if (trimStaticEnds || mode == "loop") && (dropH > 0 || dropT > 0) {
+        print(String(format: "==> [Static-End Trim] Dropped frozen Flow end-cap frames: head=%d, tail=%d (kept %d active frames; p80=%.2f)",
+                     dropH, dropT, rawPBs.count, p80Full))
+    }
+}
+if looping {
 
     // Solve for the optimal C1-continuous closed-ring seam pair (a -> b) near the ends so we NEVER wrap
     // through Flow's artificial static/cusp end-cap frames (which caused a 1.80x reversal twitch at f000!).
@@ -361,11 +386,12 @@ for i in 0..<rawLegMads.count {
     legN.sort(); fullN.sort()
     let legMed = legN.isEmpty ? rawLegMads[i] : legN[legN.count / 2]
     let fullMed = fullN.isEmpty ? rawFullMads[i] : fullN[fullN.count / 2]
-    let minDropMad = (mode == "calm-loop" || mode == "natural-loop") ? 3.0 : 0.8
+    let minDropMad = (mode == "calm-loop" || mode == "natural-loop") ? 0.80 : 0.75
+    let dropRatioThresh = (mode == "calm-loop" || mode == "natural-loop") ? 1.50 : 1.44
     let legR = legMed > minDropMad ? rawLegMads[i] / legMed : 1.0
     let fullR = fullMed > minDropMad ? rawFullMads[i] / fullMed : 1.0
     let peakR = max(legR, fullR)
-    if peakR > 1.44 {
+    if peakR > dropRatioThresh {
         // Insert proportional ANE frames: ~2.0x gap -> 1 frame [0.5], ~2.8x double-drop -> 2 frames [0.33, 0.67]
         let k = max(1, min(3, Int(round(peakR)) - 1))
         dropFillCount[i] = k
@@ -492,8 +518,9 @@ for i in 0..<mCount {
     case "calm-loop":
         w = min(1.25, max(0.68, smoothMad[i] / mCruise))
     case "bridge":
-        // Gentle velocity equalization: softly trims dead Flow stalls without fast-forwarding peak motion!
-        w = min(1.38, max(0.55, smoothMad[i] / mCruise))
+        // Smooth velocity equalization: calms fast-forward peaks AND compresses sluggish stalls
+        // so transitions and 3D zoomies maneuvers flow at steady, natural real-time speed!
+        w = min(1.85, max(0.38, smoothMad[i] / mCruise))
     case "ramp-up":
         let env = u < 0.40 ? (0.52 + 0.48 * smoothstep(u / 0.40)) : 1.00
         w = min(1.45, max(0.28, smoothMad[i] / max(0.5, mCruise * env)))
@@ -507,63 +534,72 @@ for i in 0..<mCount {
 }
 let totalS = cumS.last!
 
-let outFrameCount = max(12, Int(round(targetDur * targetFPS)))
-// Group fractional sample requests per source bracket (k, (k+1)%repN) so ANE batches them cleanly!
-struct OutSample {
-    let outIdx: Int
-    let srcIdx: Int
-    let phase: Float // 0.0 means exact srcIdx; >0 means interpolate between srcIdx and (srcIdx+1)%repN
-}
-var plan: [OutSample] = []
-var phasesByBracket: [Int: [(outIdx: Int, phase: Float)]] = [:]
-
-for n in 0..<outFrameCount {
-    // In loop mode, frame outFrameCount wraps cleanly back to frame 0 across the true closed ring!
-    let frac = looping
-        ? Double(n) / Double(outFrameCount)
-        : Double(n) / Double(max(1, outFrameCount - 1))
-    let sTarget = frac * totalS
-    var lo = 0, hi = mCount - 1
-    while lo < hi {
-        let mid = (lo + hi + 1) / 2
-        if cumS[mid] <= sTarget { lo = mid } else { hi = mid - 1 }
-    }
-    let segLen = max(1e-6, cumS[lo + 1] - cumS[lo])
-    let p = Float(min(1.0, max(0.0, (sTarget - cumS[lo]) / segLen)))
-    if p < 0.035 {
-        plan.append(OutSample(outIdx: n, srcIdx: lo % repN, phase: 0))
-    } else if p > 0.965 {
-        plan.append(OutSample(outIdx: n, srcIdx: looping ? ((lo + 1) % repN) : min(repN - 1, lo + 1), phase: 0))
-    } else {
-        plan.append(OutSample(outIdx: n, srcIdx: lo, phase: p))
-        phasesByBracket[lo, default: []].append((n, p))
-    }
-}
-
-print("==> [Stage 2] Synthesizing exact uniform 60.00fps timeline (\(outFrameCount) frames across \(phasesByBracket.count) brackets)...")
+let outFrameCount = nativeFramesOnly ? repairedPBs.count : max(12, Int(round(targetDur * targetFPS)))
 var finalPBs = [CVPixelBuffer?](repeating: nil, count: outFrameCount)
-for item in plan where item.phase == 0 {
-    finalPBs[item.outIdx] = repairedPBs[item.srcIdx]
-}
-var synthCount = 0
-for k in phasesByBracket.keys.sorted() {
-    let reqs = phasesByBracket[k]!
-    let phases = reqs.map { $0.phase }
-    let nextIdx = looping ? ((k + 1) % repN) : (k + 1)
-    let generated = synthesizeANE(from: repairedPBs[k], to: repairedPBs[nextIdx], phases: phases, seqIndex: k)
-    if generated.count == reqs.count {
-        for (req, pb) in zip(reqs, generated) {
-            finalPBs[req.outIdx] = pb
-            synthCount += 1
+if nativeFramesOnly {
+    // Keep 100% crisp original repaired frames with ZERO Stage-2 optical-flow leg-crossing morphing!
+    for idx in 0..<outFrameCount {
+        finalPBs[idx] = repairedPBs[idx]
+    }
+    processor.endSession()
+    print("==> [Stage 2] --native-frames mode: kept all \(outFrameCount) crisp original/drop-repaired frames directly at \(String(format: "%.2f", targetFPS))fps (0 optical-flow resynthesis warps!)")
+} else {
+    // Group fractional sample requests per source bracket (k, (k+1)%repN) so ANE batches them cleanly!
+    struct OutSample {
+        let outIdx: Int
+        let srcIdx: Int
+        let phase: Float // 0.0 means exact srcIdx; >0 means interpolate between srcIdx and (srcIdx+1)%repN
+    }
+    var plan: [OutSample] = []
+    var phasesByBracket: [Int: [(outIdx: Int, phase: Float)]] = [:]
+
+    for n in 0..<outFrameCount {
+        // In loop mode, frame outFrameCount wraps cleanly back to frame 0 across the true closed ring!
+        let frac = looping
+            ? Double(n) / Double(outFrameCount)
+            : Double(n) / Double(max(1, outFrameCount - 1))
+        let sTarget = frac * totalS
+        var lo = 0, hi = mCount - 1
+        while lo < hi {
+            let mid = (lo + hi + 1) / 2
+            if cumS[mid] <= sTarget { lo = mid } else { hi = mid - 1 }
         }
-    } else {
-        for req in reqs {
-            finalPBs[req.outIdx] = req.phase < 0.5 ? repairedPBs[k] : repairedPBs[nextIdx]
+        let segLen = max(1e-6, cumS[lo + 1] - cumS[lo])
+        let p = Float(min(1.0, max(0.0, (sTarget - cumS[lo]) / segLen)))
+        if p < 0.035 {
+            plan.append(OutSample(outIdx: n, srcIdx: lo % repN, phase: 0))
+        } else if p > 0.965 {
+            plan.append(OutSample(outIdx: n, srcIdx: looping ? ((lo + 1) % repN) : min(repN - 1, lo + 1), phase: 0))
+        } else {
+            plan.append(OutSample(outIdx: n, srcIdx: lo, phase: p))
+            phasesByBracket[lo, default: []].append((n, p))
         }
     }
+
+    print("==> [Stage 2] Synthesizing exact uniform 60.00fps timeline (\(outFrameCount) frames across \(phasesByBracket.count) brackets)...")
+    for item in plan where item.phase == 0 {
+        finalPBs[item.outIdx] = repairedPBs[item.srcIdx]
+    }
+    var synthCount = 0
+    for k in phasesByBracket.keys.sorted() {
+        let reqs = phasesByBracket[k]!
+        let phases = reqs.map { $0.phase }
+        let nextIdx = looping ? ((k + 1) % repN) : (k + 1)
+        let generated = synthesizeANE(from: repairedPBs[k], to: repairedPBs[nextIdx], phases: phases, seqIndex: k)
+        if generated.count == reqs.count {
+            for (req, pb) in zip(reqs, generated) {
+                finalPBs[req.outIdx] = pb
+                synthCount += 1
+            }
+        } else {
+            for req in reqs {
+                finalPBs[req.outIdx] = req.phase < 0.5 ? repairedPBs[k] : repairedPBs[nextIdx]
+            }
+        }
+    }
+    processor.endSession()
+    print("==> [Stage 2] ANE synthesized \(synthCount)/\(outFrameCount) exact 60.00fps frames!")
 }
-processor.endSession()
-print("==> [Stage 2] ANE synthesized \(synthCount)/\(outFrameCount) exact 60.00fps frames!")
 
 // In loop mode, circularly rotate finalPBs by a few frames (within ±8 frames of seam) so frame 0 aligns
 // maximally with original canonical f000 (preserving 98%+ cross-clip seam IoU with turn/walk_to_run/run_to_walk!)
@@ -632,58 +668,83 @@ func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
     let w = cg.width, h = cg.height
     guard var rgba = extractRGBA(from: cg) else { return nil }
 
-    // Pass 1: Drop ultra-faint haze and semi-transparent neutral white-background halo pixels.
-    // Strictly capped at `a < 185` so 100% opaque snow-white fur (chin, belly, paws) is NEVER touched!
+    // Pass 1: Smooth ramp for ultra-faint background haze ONLY (NO binary cliff at a=185 that
+    // turns anti-aliased snow-white chest/ear fur into jagged boiling sawtooth edges!).
     for i in stride(from: 0, to: rgba.count, by: 4) {
         let a = Int(rgba[i + 3])
-        if a < 22 {
+        if a < 16 {
             rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0
-        } else if a < 185 {
+        } else if a < 96 {
             let r = min(255, Int(rgba[i]) * 255 / a)
             let g = min(255, Int(rgba[i + 1]) * 255 / a)
             let b = min(255, Int(rgba[i + 2]) * 255 / a)
             let minC = min(r, min(g, b))
             let maxC = max(r, max(g, b))
             let spread = maxC - minC
-            let luma = (r * 299 + g * 587 + b * 114) / 1000
-            if (minC >= 224 && spread <= 14) || (a < 115 && luma >= 208 && spread <= 18) {
-                rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0
+            if minC >= 234 && spread <= 10 {
+                // Smoothly taper off pure-white studio haze instead of hard binary chopping
+                let keep = max(0.0, Double(a - 44) / 52.0)
+                let na = Int(round(Double(a) * keep * keep))
+                if na < 12 {
+                    rgba[i] = 0; rgba[i + 1] = 0; rgba[i + 2] = 0; rgba[i + 3] = 0
+                } else {
+                    let scale = Double(na) / Double(a)
+                    rgba[i]     = UInt8(min(na, Int(round(Double(rgba[i]) * scale))))
+                    rgba[i + 1] = UInt8(min(na, Int(round(Double(rgba[i + 1]) * scale))))
+                    rgba[i + 2] = UInt8(min(na, Int(round(Double(rgba[i + 2]) * scale))))
+                    rgba[i + 3] = UInt8(na)
+                }
             }
         }
     }
 
-    // Pass 2: True white-background color decontamination (nearest-opaque-fur defringe + exact alpha un-mix).
-    // Vision's soft edge pixels over #FFFFFF hold C_obs = a * C_fur + (1 - a) * 255; un-mixing eliminates
-    // glowing white outlines on dark wallpapers while keeping silky fur edges on light wallpapers!
+    // Pass 2: True white-background color decontamination (nearest-opaque-fur defringe + exact alpha un-mix)
+    // across ALL semi-transparent edges (16 <= a < 252) PLUS 1px outer-rim white-bleed suppression on opaque rim pixels!
     let orig = rgba
     for y in 0..<h {
         let row = y * w
         for x in 0..<w {
             let p = (row + x) * 4
             let a = Int(orig[p + 3])
-            guard a >= 22 && a < 245 else { continue }
+            guard a >= 16 else { continue }
+
+            let isOuterOpaqueRim: Bool
+            if a >= 252 {
+                let adjEmpty = (x > 0 && orig[p - 4 + 3] < 120)
+                    || (x + 1 < w && orig[p + 4 + 3] < 120)
+                    || (y > 0 && orig[p - w * 4 + 3] < 120)
+                    || (y + 1 < h && orig[p + w * 4 + 3] < 120)
+                if !adjEmpty { continue }
+                isOuterOpaqueRim = true
+            } else {
+                isOuterOpaqueRim = false
+            }
+
             let af = Double(a) / 255.0
             let rObs = min(255.0, Double(orig[p]) / af)
             let gObs = min(255.0, Double(orig[p + 1]) / af)
             let bObs = min(255.0, Double(orig[p + 2]) / af)
 
-            // Exact algebraic un-mix from pure white studio background
-            let denom = max(0.30, af)
-            let rUnmix = max(0.0, min(255.0, (rObs - (1.0 - af) * 255.0) / denom))
-            let gUnmix = max(0.0, min(255.0, (gObs - (1.0 - af) * 255.0) / denom))
-            let bUnmix = max(0.0, min(255.0, (bObs - (1.0 - af) * 255.0) / denom))
-
-            // Weighted average of nearest interior opaque fur pixels within 2px radius
+            // Weighted average of nearest interior opaque fur pixels within 3px radius
             var sr = 0.0, sg = 0.0, sb = 0.0, sw = 0.0
-            let y0 = max(0, y - 2), y1 = min(h - 1, y + 2)
-            let x0 = max(0, x - 2), x1 = min(w - 1, x + 2)
+            let rad = isOuterOpaqueRim ? 2 : 3
+            let y0 = max(0, y - rad), y1 = min(h - 1, y + rad)
+            let x0 = max(0, x - rad), x1 = min(w - 1, x + rad)
             for ny in y0...y1 {
                 let nrow = ny * w
                 let dy = ny - y
                 for nx in x0...x1 {
                     let np = (nrow + nx) * 4
                     let na = Int(orig[np + 3])
-                    guard (nx != x || ny != y) && na >= 242 else { continue }
+                    guard (nx != x || ny != y) && na >= 245 else { continue }
+                    // Exclude other 1px outer-rim pixels so interior color stays uncontaminated
+                    if isOuterOpaqueRim {
+                        let nAdjEmpty = (nx > 0 && orig[np - 4 + 3] < 120)
+                            || (nx + 1 < w && orig[np + 4 + 3] < 120)
+                            || (ny > 0 && orig[np - w * 4 + 3] < 120)
+                            || (ny + 1 < h && orig[np + w * 4 + 3] < 120)
+                        if nAdjEmpty { continue }
+                    }
                     let dx = nx - x
                     let wgt = 1.0 / Double(dx * dx + dy * dy)
                     let naf = Double(na) / 255.0
@@ -694,25 +755,52 @@ func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
                 }
             }
 
+            if isOuterOpaqueRim {
+                guard sw > 0 else { continue }
+                let ir = sr / sw, ig = sg / sw, ib = sb / sw
+                let obsLuma = (rObs + gObs + bObs) / 3.0
+                let intLuma = (ir + ig + ib) / 3.0
+                let obsChr = max(rObs, max(gObs, bObs)) - min(rObs, min(gObs, bObs))
+                let intChr = max(ir, max(ig, ib)) - min(ir, min(ig, ib))
+                // Suppress bright white studio bleed baked into 1px contour dots (e.g. ears/cheeks/whisker bases)
+                if obsLuma > intLuma + 14.0 && obsLuma > 170.0 && obsChr <= intChr + 4.0 {
+                    let excess = min(1.0, (obsLuma - intLuma - 10.0) / 45.0)
+                    let mix = 0.72 * excess
+                    let rFin = rObs * (1.0 - mix) + ir * mix
+                    let gFin = gObs * (1.0 - mix) + ig * mix
+                    let bFin = bObs * (1.0 - mix) + ib * mix
+                    rgba[p]     = UInt8(max(0, min(a, Int(round(rFin * af)))))
+                    rgba[p + 1] = UInt8(max(0, min(a, Int(round(gFin * af)))))
+                    rgba[p + 2] = UInt8(max(0, min(a, Int(round(bFin * af)))))
+                }
+                continue
+            }
+
+            // Exact algebraic un-mix from pure white studio background
+            let denom = max(0.32, af)
+            let rUnmix = max(0.0, min(255.0, (rObs - (1.0 - af) * 255.0) / denom))
+            let gUnmix = max(0.0, min(255.0, (gObs - (1.0 - af) * 255.0) / denom))
+            let bUnmix = max(0.0, min(255.0, (bObs - (1.0 - af) * 255.0) / denom))
+
             let rClean: Double
             let gClean: Double
             let bClean: Double
             if sw > 0 {
-                rClean = 0.65 * (sr / sw) + 0.35 * rUnmix
-                gClean = 0.65 * (sg / sw) + 0.35 * gUnmix
-                bClean = 0.65 * (sb / sw) + 0.35 * bUnmix
+                rClean = 0.75 * (sr / sw) + 0.25 * rUnmix
+                gClean = 0.75 * (sg / sw) + 0.25 * gUnmix
+                bClean = 0.75 * (sb / sw) + 0.25 * bUnmix
             } else {
                 rClean = rUnmix; gClean = gUnmix; bClean = bUnmix
             }
 
-            let blend = min(1.0, max(0.0, (245.0 - Double(a)) / 140.0))
+            let blend = min(1.0, max(0.0, (252.0 - Double(a)) / 120.0))
             let rFin = max(0.0, min(255.0, rObs * (1.0 - blend) + rClean * blend))
             let gFin = max(0.0, min(255.0, gObs * (1.0 - blend) + gClean * blend))
             let bFin = max(0.0, min(255.0, bObs * (1.0 - blend) + bClean * blend))
 
-            rgba[p]     = UInt8(max(0, min(255, Int(round(rFin * af)))))
-            rgba[p + 1] = UInt8(max(0, min(255, Int(round(gFin * af)))))
-            rgba[p + 2] = UInt8(max(0, min(255, Int(round(bFin * af)))))
+            rgba[p]     = UInt8(max(0, min(a, Int(round(rFin * af)))))
+            rgba[p + 1] = UInt8(max(0, min(a, Int(round(gFin * af)))))
+            rgba[p + 2] = UInt8(max(0, min(a, Int(round(bFin * af)))))
         }
     }
 
@@ -742,7 +830,7 @@ func cleanSoftShadow(_ cg: CGImage) -> CGImage? {
         }
     }
     if let maxSize = components.map({ $0.count }).max() {
-        let minKeep = max(200, maxSize / 35)
+        let minKeep = keepProps ? 220 : max(200, maxSize / 35)
         for comp in components where comp.count < minKeep {
             for idx in comp {
                 let p = idx * 4
@@ -898,6 +986,94 @@ func peelBottomFloorShadow(_ cg: CGImage) -> CGImage? {
     return makeCGImage(from: &rgba, width: w, height: h)
 }
 
+func rescueColoredProps(origCG: CGImage, maskedCG: CGImage) -> CGImage? {
+    let w = maskedCG.width, h = maskedCG.height
+    guard var orig = extractRGBA(from: origCG),
+          var rgba = extractRGBA(from: maskedCG),
+          orig.count == rgba.count else { return maskedCG }
+
+    // Pure white studio background and neutral gray floor shadows have chroma <= 12;
+    // colored props (dog bone biscuit, dried fish, tennis ball) have chroma >= 22 and luma <= 228.
+    let xMin = w / 10, xMax = w - w / 10
+    let yMin = h / 8, yMax = h - h / 25
+    var cand = [Bool](repeating: false, count: w * h)
+    for y in yMin..<yMax {
+        let row = y * w
+        for x in xMin..<xMax {
+            let idx = row + x
+            let p = idx * 4
+            if rgba[p + 3] >= 200 { continue }
+            let r = Int(orig[p]), g = Int(orig[p + 1]), b = Int(orig[p + 2])
+            let maxC = max(r, max(g, b)), minC = min(r, min(g, b))
+            let chroma = maxC - minC
+            let luma = (r * 3 + g * 6 + b) / 10
+            if chroma >= 22 && luma <= 228 {
+                cand[idx] = true
+            }
+        }
+    }
+
+    var visited = [Bool](repeating: false, count: w * h)
+    let dx = [-1, 1, 0, 0], dy = [0, 0, -1, 1]
+    var rescuedMask = [Bool](repeating: false, count: w * h)
+    var rescuedCount = 0
+    for idx in 0..<(w * h) where cand[idx] && !visited[idx] {
+        var comp = [idx]
+        visited[idx] = true
+        var hd = 0
+        while hd < comp.count {
+            let c = comp[hd]; hd += 1
+            let cx = c % w, cy = c / w
+            for k in 0..<4 {
+                let nx = cx + dx[k], ny = cy + dy[k]
+                if nx < xMin || nx >= xMax || ny < yMin || ny >= yMax { continue }
+                let ni = ny * w + nx
+                if cand[ni] && !visited[ni] {
+                    visited[ni] = true
+                    comp.append(ni)
+                }
+            }
+        }
+        if comp.count >= 90 {
+            for c in comp {
+                rescuedMask[c] = true
+                rescuedCount += 1
+            }
+        }
+    }
+    guard rescuedCount > 0 else { return maskedCG }
+
+    // Fill solid prop interior + 1px soft anti-aliased fringe for smooth defringing in cleanSoftShadow
+    for y in yMin..<yMax {
+        let row = y * w
+        for x in xMin..<xMax {
+            let idx = row + x
+            let p = idx * 4
+            if rescuedMask[idx] {
+                rgba[p] = orig[p]
+                rgba[p + 1] = orig[p + 1]
+                rgba[p + 2] = orig[p + 2]
+                rgba[p + 3] = 255
+            } else if rgba[p + 3] < 140 {
+                let adj = rescuedMask[idx - 1] || rescuedMask[idx + 1] || rescuedMask[idx - w] || rescuedMask[idx + w]
+                if adj {
+                    let r = Int(orig[p]), g = Int(orig[p + 1]), b = Int(orig[p + 2])
+                    let chroma = max(r, max(g, b)) - min(r, min(g, b))
+                    let luma = (r * 3 + g * 6 + b) / 10
+                    if chroma >= 12 && luma <= 238 {
+                        let a = 185
+                        rgba[p] = UInt8(r * a / 255)
+                        rgba[p + 1] = UInt8(g * a / 255)
+                        rgba[p + 2] = UInt8(b * a / 255)
+                        rgba[p + 3] = UInt8(a)
+                    }
+                }
+            }
+        }
+    }
+    return makeCGImage(from: &rgba, width: w, height: h) ?? maskedCG
+}
+
 func cutoutExactCanvas(_ pb: CVPixelBuffer) -> CGImage? {
     let ciInput = CIImage(cvPixelBuffer: pb)
     let req = VNGenerateForegroundInstanceMaskRequest()
@@ -912,8 +1088,12 @@ func cutoutExactCanvas(_ pb: CVPixelBuffer) -> CGImage? {
             kCIInputBackgroundImageKey: clearBg,
             kCIInputMaskImageKey: maskCI
         ])
-        guard let fullCG = ciCtx.createCGImage(blended, from: ciInput.extent),
-              let cleaned = cleanSoftShadow(fullCG) else { return nil }
+        guard var fullCG = ciCtx.createCGImage(blended, from: ciInput.extent) else { return nil }
+        if keepProps, let origCG = ciCtx.createCGImage(ciInput, from: ciInput.extent),
+           let rescued = rescueColoredProps(origCG: origCG, maskedCG: fullCG) {
+            fullCG = rescued
+        }
+        guard let cleaned = cleanSoftShadow(fullCG) else { return nil }
         let cropped: CGImage?
         if padFullWidth {
             // Preserve 100% of 16:9 width inside a 3:2 canvas, aligning the 90% floor line to ~96%
@@ -961,12 +1141,23 @@ func cutoutExactCanvas(_ pb: CVPixelBuffer) -> CGImage? {
     }
 }
 
-print("==> [Stage 3] Running Vision cutout on \(outFrameCount) exact 60.00fps frames...")
+print("==> [Stage 3] Running Vision cutout on \(outFrameCount) exact \(String(format: "%.2f", targetFPS))fps frames...")
 var cutouts: [CGImage] = []
+var croppedSources: [CGImage] = []
 cutouts.reserveCapacity(outFrameCount)
+if smoothAlpha { croppedSources.reserveCapacity(outFrameCount) }
 for (_, pbOpt) in finalPBs.enumerated() {
     guard let pb = pbOpt, let cg = cutoutExactCanvas(pb) else { continue }
     cutouts.append(cg)
+    if smoothAlpha {
+        let ciInput = CIImage(cvPixelBuffer: pb)
+        if let fullSrc = ciCtx.createCGImage(ciInput, from: ciInput.extent),
+           let cropSrc = fullSrc.cropping(to: cropBox) {
+            croppedSources.append(cropSrc)
+        } else {
+            croppedSources.append(cg)
+        }
+    }
     if cutouts.count % 60 == 0 {
         print("  Vision cutout progress: \(cutouts.count)/\(outFrameCount)")
     }
@@ -976,9 +1167,115 @@ guard cutouts.count >= 12 else {
     exit(1)
 }
 
+// Stage 3.4: Optional Motion-Adaptive 5-Frame Temporal Alpha Stabilization (--smooth-alpha).
+// Eliminates Vision per-frame mask boiling on stationary chest/back/paw edges while keeping 100% crisp
+// instantaneous alpha on moving ears, tilting head, and wagging tail (zero motion trail!).
+if smoothAlpha && croppedSources.count == cutouts.count {
+    let cw = cutouts[0].width, ch = cutouts[0].height
+    let byteCount = cw * ch * 4
+    let cutBufs: [[UInt8]] = cutouts.map { extractRGBA(from: $0) ?? [UInt8](repeating: 0, count: byteCount) }
+    let srcBufs: [[UInt8]] = croppedSources.map { extractRGBA(from: $0) ?? [UInt8](repeating: 0, count: byteCount) }
+    let cnt = cutBufs.count
+    let timeWeights: [(Int, Double)] = [(-2, 0.14), (-1, 0.22), (0, 0.28), (1, 0.22), (2, 0.14)]
+    var stabilizedCount = 0
+
+    for i in 0..<cnt {
+        var out = cutBufs[i]
+        let curCut = cutBufs[i]
+        let curSrc = srcBufs[i]
+        for idx in 0..<(cw * ch) {
+            let p = idx * 4
+            let aCur = Int(curCut[p + 3])
+            // Fast path: skip pixels that are solidly transparent or solidly opaque across all 5 frames
+            var minA = aCur, maxA = aCur
+            for (d, _) in timeWeights where d != 0 {
+                let j = looping ? ((i + d) % cnt + cnt) % cnt : min(cnt - 1, max(0, i + d))
+                let aj = Int(cutBufs[j][p + 3])
+                if aj < minA { minA = aj }
+                if aj > maxA { maxA = aj }
+            }
+            guard maxA - minA > 6 else { continue }
+
+            // Motion-adaptive weighted average of alpha + clean foreground RGB across frames where source RGB agrees!
+            let sr0 = Double(curSrc[p]), sg0 = Double(curSrc[p + 1]), sb0 = Double(curSrc[p + 2])
+            var aSum = 0.0, wSum = 0.0
+            var rSum = 0.0, gSum = 0.0, bSum = 0.0, rgbW = 0.0
+            for (d, tw) in timeWeights {
+                let j = looping ? ((i + d) % cnt + cnt) % cnt : min(cnt - 1, max(0, i + d))
+                let sj = srcBufs[j]
+                let dRGB = (abs(sr0 - Double(sj[p])) + abs(sg0 - Double(sj[p + 1])) + abs(sb0 - Double(sj[p + 2]))) / 3.0
+                let mw = (d == 0) ? 1.0 : exp(-(dRGB * dRGB) / 81.0) // sigma = 9.0 luma levels
+                let w = tw * mw
+                let aj = Double(cutBufs[j][p + 3])
+                aSum += aj * w
+                wSum += w
+                if aj >= 16.0 {
+                    let afj = aj / 255.0
+                    let cj = cutBufs[j]
+                    let rr = min(255.0, Double(cj[p]) / afj)
+                    let gg = min(255.0, Double(cj[p + 1]) / afj)
+                    let bb = min(255.0, Double(cj[p + 2]) / afj)
+                    let cwgt = w * afj
+                    rSum += rr * cwgt
+                    gSum += gg * cwgt
+                    bSum += bb * cwgt
+                    rgbW += cwgt
+                }
+            }
+            let newA = min(255, max(0, Int(round(aSum / max(1e-6, wSum)))))
+            if newA < 16 {
+                out[p] = 0; out[p + 1] = 0; out[p + 2] = 0; out[p + 3] = 0
+            } else if rgbW > 1e-6 {
+                let rF = rSum / rgbW, gF = gSum / rgbW, bF = bSum / rgbW
+                let af = Double(newA) / 255.0
+                out[p]     = UInt8(min(newA, max(0, Int(round(rF * af)))))
+                out[p + 1] = UInt8(min(newA, max(0, Int(round(gF * af)))))
+                out[p + 2] = UInt8(min(newA, max(0, Int(round(bF * af)))))
+                out[p + 3] = UInt8(newA)
+            }
+            if abs(newA - aCur) > 12 { stabilizedCount += 1 }
+        }
+        // Keep ONLY main connected foreground component after smoothing (guarantees 0 stray specks!)
+        var vis = [Bool](repeating: false, count: cw * ch)
+        var comps: [[Int]] = []
+        let dxs = [-1, 1, 0, 0], dys = [0, 0, -1, 1]
+        for idx in 0..<(cw * ch) {
+            if out[idx * 4 + 3] > 0 && !vis[idx] {
+                var comp = [idx]; vis[idx] = true; var hd = 0
+                while hd < comp.count {
+                    let c = comp[hd]; hd += 1
+                    let cx = c % cw, cy = c / cw
+                    for k in 0..<4 {
+                        let nx = cx + dxs[k], ny = cy + dys[k]
+                        if nx >= 0 && nx < cw && ny >= 0 && ny < ch {
+                            let ni = ny * cw + nx
+                            if out[ni * 4 + 3] > 0 && !vis[ni] { vis[ni] = true; comp.append(ni) }
+                        }
+                    }
+                }
+                comps.append(comp)
+            }
+        }
+        if let maxS = comps.map(\.count).max() {
+            let minKeep = keepProps ? 220 : max(250, maxS / 25)
+            for comp in comps where comp.count < minKeep {
+                for idx in comp {
+                    let p = idx * 4
+                    out[p] = 0; out[p + 1] = 0; out[p + 2] = 0; out[p + 3] = 0
+                }
+            }
+        }
+        if let newCG = makeCGImage(from: &out, width: cw, height: ch) {
+            cutouts[i] = newCG
+        }
+    }
+    print("==> [Stage 3.4] Motion-adaptive temporal alpha stabilizer smoothed \(stabilizedCount) boiling edge pixel-frames")
+}
+
 // Surgical 3-frame temporal alpha despeckle: kills 1-frame Vision white floor-blob pops (e.g. under a paw)
-// without touching moving fur/paws (which overlap adjacent 16.7ms frames).
-do {
+// ONLY safe at >=45fps where moving paws overlap adjacent 16.7ms frames! At <=30fps, a fast-swinging paw moves
+// past its own width between prev/next frames and would be falsely eroded.
+if targetFPS >= 45.0 && !args.contains("--no-despeckle") {
     let cw = cutouts[0].width, ch = cutouts[0].height
     let byteCount = cw * ch * 4
     let bufs: [[UInt8]] = cutouts.map { cg in
@@ -1078,12 +1375,13 @@ func computeRootMotion(cutouts: [CGImage], fps: Double, looping: Bool) -> [Doubl
         let negMax = max(3, maxShift / 2)
         var bestS = 0, bestErr = Double.greatestFiniteMagnitude
         var errs = [Int: Double]()
+        let dirSign = facingLeft ? -1 : 1
         for s in (-negMax)...maxShift {
             var err = 0.0, cnt = 0.0
             for y in bandTop...bandBot {
                 let row = y * sw
                 for x in bx0...bx1 {
-                    let x1p = x - s
+                    let x1p = x - dirSign * s
                     if x1p < 0 || x1p >= sw { continue }
                     let i0 = (row + x) * 4, i1 = (row + x1p) * 4
                     let a0 = Int(f0[i0 + 3]), a1 = Int(f1[i1 + 3])
@@ -1100,7 +1398,7 @@ func computeRootMotion(cutouts: [CGImage], fps: Double, looping: Bool) -> [Doubl
             errs[s] = e
             if e < bestErr { bestErr = e; bestS = s }
         }
-        guard bestErr < 165 else { return nil }
+        guard bestErr < 195 else { return nil }
         var subS = Double(bestS)
         if let eL = errs[bestS - 1], let eC = errs[bestS], let eR = errs[bestS + 1] {
             let denom = eL - 2 * eC + eR
@@ -1109,7 +1407,7 @@ func computeRootMotion(cutouts: [CGImage], fps: Double, looping: Bool) -> [Doubl
         return (subS, bestErr)
     }
 
-    let step = 2 // 33.3ms step at 60fps
+    let step = (fps >= 45 && dur > 3.2) ? 2 : 1 // 16.7ms step for fast sprints so rapid paws stay cleanly trackable!
     struct Sample { let t: Double; let vNorm: Double; let grounded: Bool }
     var samples: [Sample] = []
     var i = 0
@@ -1120,7 +1418,7 @@ func computeRootMotion(cutouts: [CGImage], fps: Double, looping: Bool) -> [Doubl
         let tm = (f0.t + f1.t) * 0.5
         let blobs = pawBlobs(in: f0.rgba)
         if blobs.isEmpty { samples.append(Sample(t: tm, vNorm: 0, grounded: false)); continue }
-        let maxShift = max(4, min(22, Int(ceil(1.85 * Double(sh) * dt))))
+        let maxShift = max(4, min(36, Int(ceil(3.6 * Double(sh) * dt))))
         var tracked: [(shift: Double, err: Double)] = []
         for b in blobs {
             if b.x1 - b.x0 > 54 {

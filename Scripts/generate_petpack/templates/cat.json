@@ -1,0 +1,486 @@
+{
+  "species": "cat",
+  "version": 2,
+  "description": "Domestic Cat PetPack template (crepuscular schedule, feline biomechanics, dried fish treat, cat-specific custom actions).",
+  "studioStyle": {
+    "backgroundRule": "Pure seamless solid #FFFFFF bright studio white background with soft natural overhead daylight, subtle soft ambient contact shadow directly beneath the cat's paws only, NO props, NO furniture, NO room edges, NO watermarks, NO text, NO borders, NO dark vignette.",
+    "framingRule": "Full-body shot with generous pure-white margin around the cat's head, ears, paws, and full tail (nothing cropped at any frame edge), consistent eye-level camera distance, 16:9 horizontal framing.",
+    "identityLock": "Preserve the exact cat from the reference image(s): identical breed, exact fur pattern, coat color and markings, eye color, ear shape, nose color, facial proportions, body build, and tail thickness."
+  },
+  "manifestDefaults": {
+    "species": "cat",
+    "order": 100,
+    "ui": {
+      "statusBarSymbol": "cat.fill",
+      "statusBarEmoji": "🐱",
+      "voiceBubbles": ["喵~", "喵♡", "咪~"],
+      "actions": {
+        "speak": "🗣️ 喵一声",
+        "perch": "🪟 趴窗口",
+        "walk": "🐾 散步",
+        "run": "💨 跑酷",
+        "nap": "😴 打盹",
+        "groom": "🛁 理毛",
+        "belly": "💗 翻肚皮",
+        "tablet": "📱 刷平板"
+      }
+    },
+    "sound": {
+      "defaultVolume": 0.72,
+      "pitchRange": [0.96, 1.05]
+    },
+    "treat": {
+      "label": "🐟 喂条小鱼干",
+      "clip": "eat_fish",
+      "banner": "🐟 小鱼干真香~",
+      "ownerFeedbackTemplate": "🐟 {actor} 给你的{pet}喂了条小鱼干"
+    },
+    "capabilities": {
+      "windowPerch": true,
+      "wallClimb": false,
+      "groom": true,
+      "belly": true,
+      "tablet": true,
+      "sleepZzzVariants": ["sleep"]
+    },
+    "behavior": {
+      "baseWalkSpeed": 82,
+      "baseRunSpeed": 215,
+      "sleepPressureBias": 0.0,
+      "crepuscularHours": [[7, 10], [19, 23]],
+      "sleepDurations": {
+        "active": [85, 165],
+        "midday": [105, 210],
+        "lateNight": [135, 240]
+      },
+      "weights": {
+        "idle": 0.18,
+        "perch": 0.34,
+        "jumpUpActive": 0.34,
+        "jumpUpDefault": 0.24,
+        "groom": 0.18,
+        "belly": 0.12,
+        "walk": 0.28,
+        "runActive": 0.14,
+        "runMidday": 0.03,
+        "runLateNight": 0.01,
+        "tabletActive": 0.14,
+        "tabletDefault": 0.10
+      }
+    },
+    "rendering": {
+      "defaultFacing": "left",
+      "defaultGroundHang": 0.032,
+      "fullHeightOffsetY": -0.070,
+      "poseScales": {
+        "drag": 1.38,
+        "perch": 0.84,
+        "sleep": 0.88,
+        "walk": 0.96
+      },
+      "poseHangs": {
+        "perch": 0.132,
+        "belly": 0.020,
+        "sleep": 0.020,
+        "run": 0.028,
+        "land": 0.026
+      }
+    }
+  },
+  "customActions": [
+    {
+      "id": "groom",
+      "title": "🛁 理毛",
+      "clip": "groom",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [10, 17],
+      "weight": 0.18,
+      "allowOnWindow": true,
+      "allowLateNight": true,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "g",
+      "fallbackPose": "groom",
+      "requiresClip": true
+    },
+    {
+      "id": "belly",
+      "title": "💗 翻肚皮",
+      "clip": "belly",
+      "hub": "lying",
+      "loop": true,
+      "durationRange": [9, 16],
+      "weight": 0.12,
+      "allowOnWindow": true,
+      "allowLateNight": true,
+      "energyDrainSeconds": 120,
+      "keyEquivalent": "b",
+      "fallbackPose": "belly",
+      "requiresClip": true
+    },
+    {
+      "id": "ipad",
+      "title": "📱 刷平板",
+      "clip": "ipad",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [16, 28],
+      "weight": 0.10,
+      "activeWeight": 0.14,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 170,
+      "keyEquivalent": "i",
+      "fallbackPose": "idle",
+      "requiresClip": true
+    }
+  ],
+  "keyframes": {
+    "idle": {
+      "tier": "mvp",
+      "base": "refs",
+      "prompt": "Studio photograph of the exact cat from the reference image(s), sitting upright neatly in a relaxed three-quarter left-facing seated pose, front paws together on the floor, tail curled softly to the right behind its body, looking calmly slightly to the left. {identityLock} {framingRule} {backgroundRule}"
+    },
+    "walk_start": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Using the exact cat, coat color, lighting, camera distance, and scale from Image 1, show the cat standing in clean full side profile walking to the left on all four paws mid-stride, head looking forward left, tail lifted gently behind. Keep the entire cat and tail comfortably inside the 16:9 frame with pure white margin all around. {backgroundRule}"
+    },
+    "sleep": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Using the exact cat, coat color, lighting, camera distance, and scale from Image 1, show the cat curled up peacefully sleeping in a cozy cat loaf / curled nap pose facing three-quarter left with eyes gently closed and paws tucked neatly under its chin. Keep exact same floor baseline and scale as Image 1. {backgroundRule}"
+    },
+    "treat_start": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Keep the exact cat from Image 1 in the EXACT same seated pose, size, scale, camera distance, and position on the pure seamless white background. Add one clearly visible, plump golden-brown dried fish treat (niboshi / small whole crispy dried fish with clear fish silhouette, about 1.3x the length of the cat's front paw) resting cleanly on the white floor right in front of the cat's front paws. The cat looks eagerly down toward the dried fish. Keep everything else identical to Image 1. {backgroundRule}"
+    },
+    "belly": {
+      "tier": "mvp",
+      "base": "idle",
+      "prompt": "Using the exact cat, coat color, lighting, camera distance, and scale from Image 1, show the cat lying comfortably on its side/back exposing its fluffy belly, front paws curled softly up in the air, relaxed happy face looking gently toward the camera, tail resting gracefully on the left. {backgroundRule}"
+    },
+    "ipad": {
+      "tier": "full",
+      "base": "idle",
+      "prompt": "Keep the exact cat from Image 1 at the same scale and studio lighting, seated slightly crouched in predator focus facing left toward a sleek silver tablet computer lying flat on the white floor in front of its paws, showing a colorful cartoon mouse running on the tablet screen. The cat's eyes stay locked intensely on the tablet screen. {backgroundRule}"
+    },
+    "perch": {
+      "tier": "full",
+      "base": "idle",
+      "prompt": "Using the exact cat, coat color, lighting, camera distance, and scale from Image 1, show the cat lying flat on its belly lounging relaxed in three-quarter left view with both front paws dangling slightly downward over an invisible front ledge, chin resting calmly, tail stretched softly behind. {backgroundRule}"
+    },
+    "run_start": {
+      "tier": "mvp",
+      "base": "walk_start",
+      "prompt": "Using the exact cat, coat color, lighting, and camera distance from Image 1, show the cat in a full-profile agile feline running bound moving to the left, body stretched dynamically mid-stride with paws extended and tail streaming behind. Keep entire cat well inside frame margins on all four sides. {backgroundRule}"
+    },
+    "run_start_right": {
+      "tier": "mvp",
+      "base": "run_start",
+      "prompt": "Create an exact horizontal mirror-flipped version of Image 1 so the exact same cat is bounding joyfully to the RIGHT instead of left, keeping identical running pose, coat markings, scale, camera distance, vertical position, and generous pure-white margins on all four sides. {backgroundRule}"
+    }
+  },
+  "clips": [
+    {
+      "name": "idle",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "fallbackSprite": "idle",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat breathes softly, blinks naturally once or twice, subtly twitches an ear, glances slightly, and gently sways the tip of its tail while keeping its paws planted in place, returning smoothly to the exact starting pose. No camera movement, no scene cuts, no extra objects, silent."
+    },
+    {
+      "name": "walk",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 6,
+      "mode": "loop",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left"],
+      "hub": "standing",
+      "fallbackSprite": "walk",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless continuous walking cycle. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The cat walks smoothly in place to the left with natural rhythmic four-beat feline gait, alternating front and back paws cleanly with realistic joint mechanics, subtle shoulder and hip motion, and gently bobbing tail, staying centered horizontally in frame. No camera pan, no scene cuts, no background texture."
+    },
+    {
+      "name": "sleep",
+      "tier": "mvp",
+      "firstKeyframe": "sleep",
+      "lastKeyframe": "sleep",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "lying",
+      "fallbackSprite": "sleep",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless peaceful loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The curled-up cat sleeps soundly with slow gentle chest breathing, tiny cozy ear twitch, and completely still paws, returning identically to the starting pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "petted",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 6,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--trim-static-ends"],
+      "hub": "seated",
+      "fallbackSprite": "petted",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat enjoys an invisible gentle head rub: it closes its eyes into a blissful squint, tilts its head up slightly and rubs its cheek affectionately into the air while purring happily with relaxed ears and softly swaying tail, then opens its eyes and settles smoothly back into the exact starting seated pose. No visible human hand, no camera movement, no scene cuts."
+    },
+    {
+      "name": "eat_fish",
+      "tier": "mvp",
+      "firstKeyframe": "treat_start",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "mode": "natural",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--keep-props", "--trim-static-ends"],
+      "hub": "seated",
+      "calibrateToIdle": true,
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting with the clearly visible dried fish in front of its paws, the seated cat eagerly lowers its head to sniff, bites and enthusiastically chews the entire dried fish piece by piece until the fish is completely eaten and gone from the floor, then raises its head, licks its lips happily once, and returns cleanly to the exact final seated pose with nothing left on the floor. No camera zoom or movement, no scene cuts."
+    },
+    {
+      "name": "groom",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "fallbackSprite": "groom",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat naturally grooms itself: lifts one front paw, gently licks the paw with its pink tongue, rubs the paw smoothly once across its cheek and behind its ear, licks the paw again, then sets the paw cleanly back down on the floor returning to the exact starting seated pose. Realistic natural feline anatomy, no camera movement, no scene cuts."
+    },
+    {
+      "name": "belly",
+      "tier": "mvp",
+      "firstKeyframe": "belly",
+      "lastKeyframe": "belly",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "lying",
+      "fallbackSprite": "belly",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Lying relaxed on its side/back showing its fluffy belly, the cat gently stretches and softly kneads the air with its curled front paws, blinks lazily with contentment, and slowly swishes its tail tip before returning smoothly to the exact starting pose. Natural feline paw joints, no camera movement, no scene cuts."
+    },
+    {
+      "name": "idle_to_walk",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.9,
+      "mode": "ramp-up",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time natural speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat smoothly stands up onto all four paws and shifts forward into a left-facing walking stride matching the exact final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "walk_to_idle",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.8,
+      "mode": "ramp-down",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time natural speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The walking cat slows gently, plants its paws, and tucks its hindquarters smoothly down into the exact seated pose of the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "walk_to_run",
+      "tier": "mvp",
+      "firstKeyframe": "walk_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.6,
+      "mode": "ramp-up",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time natural acceleration — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The walking cat crouches slightly and accelerates gracefully into an agile feline gallop matching the exact final frame. No camera pan, no scene cuts."
+    },
+    {
+      "name": "run_to_walk",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "walk_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.6,
+      "mode": "ramp-down",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time natural deceleration — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The galloping cat slows smoothly stride by stride and settles into the exact left-facing walking pose of the final frame. No camera pan, no scene cuts."
+    },
+    {
+      "name": "idle_to_sleep",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "sleep",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.8,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat yawns softly, lowers its body down onto the floor, curls its paws and tail neatly, and closes its eyes matching the exact final sleeping pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "sleep_to_idle",
+      "tier": "mvp",
+      "firstKeyframe": "sleep",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.8,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "lying",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The sleeping cat opens its eyes, stretches gently, and rises smoothly into the exact upright seated pose of the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "idle_to_belly",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "belly",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.5,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat playfully flops gently onto its side and rolls to expose its belly matching the exact final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "belly_to_idle",
+      "tier": "mvp",
+      "firstKeyframe": "belly",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.5,
+      "mode": "bridge",
+      "fps": 30,
+      "flags": ["--smooth-alpha", "--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "lying",
+      "prompt": "Natural calm speed! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The cat lying on its belly smoothly rolls upright onto its paws and sits neatly matching the exact final seated frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "run",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.4,
+      "mode": "loop",
+      "fps": 60,
+      "flags": ["--root-motion", "--full-height", "--facing-left", "--no-despeckle"],
+      "hub": "standing",
+      "fallbackSprite": "run",
+      "prompt": "Real-time FULL-SPEED agile feline gallop — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio side-profile shot on pure seamless #FFFFFF white background. The cat bounds swiftly in place to the left in an agile rhythmic feline gallop, spine flexing naturally and paws cycling cleanly while staying centered horizontally in frame. No camera pan, no scene cuts."
+    },
+    {
+      "name": "run_turn",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start_right",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.5,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time agile feline zoomies turnaround — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its left-facing gallop, the cat plants its front paws, pivots gracefully 180 degrees through the FRONT view (strictly ONE tail at all times), and springs cleanly into the exact right-facing gallop final frame. Stay centered in frame, no camera pan, no scene cuts."
+    },
+    {
+      "name": "zoomie_spin",
+      "tier": "mvp",
+      "firstKeyframe": "run_start",
+      "lastKeyframe": "run_start",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 2.7,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "standing",
+      "prompt": "Real-time agile feline zoomies flourish — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Landing gracefully from its left bound, the cat performs ONE tight playful 360-degree spin in place (strictly ONE tail and 4 legs on every frame), gives a quick playful crouch, and springs straight back into the exact left-facing gallop final frame. Stay centered in frame, no camera pan, no scene cuts."
+    },
+    {
+      "name": "step_up",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.55,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time crisp agile speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its seated pose, the cat perks its ears attentively, rises smoothly onto its paws with a quick coiled crouch, performs ONE graceful agile feline little upward step-up hop onto an invisible low ledge (lifting both front paws neatly up and forward first, then springing its hind legs cleanly up after them), lands softly on all four paws, and tucks smoothly back into the exact final seated pose. Stay centered horizontally inside generous white margins on all four sides, no visible step/box/props, no camera movement, no scene cuts."
+    },
+    {
+      "name": "step_down",
+      "tier": "mvp",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 8,
+      "targetDurationSeconds": 1.55,
+      "mode": "bridge",
+      "fps": 60,
+      "flags": ["--full-height", "--no-despeckle", "--trim-static-ends"],
+      "hub": "seated",
+      "prompt": "Real-time crisp agile speed — NO slow motion! Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Starting from its seated pose, the cat glances down curiously, rises smoothly onto its paws, performs ONE nimble graceful little downward step-down hop off an invisible low ledge (reaching both front paws smoothly forward and down first, then hopping its hind legs neatly down behind them), absorbs the soft landing effortlessly, and tucks smoothly back into the exact final seated pose. Stay centered horizontally inside generous white margins on all four sides, no visible step/box/props, no camera movement, no scene cuts."
+    },
+    {
+      "name": "ipad",
+      "tier": "full",
+      "firstKeyframe": "ipad",
+      "lastKeyframe": "ipad",
+      "durationSeconds": 8,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height", "--keep-props"],
+      "hub": "seated",
+      "calibrateToIdle": true,
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The cat keeps its eyes locked intently on the animated cartoon mouse darting across the tablet screen, crouching with focused predator posture before suddenly pouncing and tapping the screen quickly twice with its front paw, then returning to watchful readiness matching the final frame. No camera movement, no scene cuts."
+    },
+    {
+      "name": "perch",
+      "tier": "full",
+      "firstKeyframe": "perch",
+      "lastKeyframe": "perch",
+      "durationSeconds": 6,
+      "mode": "natural-loop",
+      "fps": 24,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "perched",
+      "fallbackSprite": "perch",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame for a seamless loop. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. Lounging calmly with front paws draped down, the cat breathes softly, blinks contentedly, and gently swishes its tail tip before returning smoothly to the exact starting pose. No camera movement, no scene cuts."
+    },
+    {
+      "name": "turn",
+      "tier": "full",
+      "firstKeyframe": "idle",
+      "lastKeyframe": "idle",
+      "durationSeconds": 3,
+      "mode": "natural",
+      "fps": 30,
+      "flags": ["--native-frames", "--smooth-alpha", "--full-height"],
+      "hub": "seated",
+      "prompt": "Use the first image as the starting frame and the second image as the final frame. Single unbroken locked-camera studio shot on pure seamless #FFFFFF white background. The seated cat smoothly pivots on its paws in a graceful quick spin and settles back neatly into the final seated pose. No camera movement, no scene cuts."
+    }
+  ]
+}
