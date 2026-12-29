@@ -46,6 +46,7 @@ let fullHeightCrop = args.contains("--full-height")
 let peelFloorShadow = args.contains("--peel-floor-shadow")
 let nativeFramesOnly = args.contains("--native-frames")
 let smoothAlpha = args.contains("--smooth-alpha")
+let rescueWhiteFur = args.contains("--rescue-white-fur")
 let keepProps = args.contains("--keep-props")
 let facingLeft = args.contains("--facing-left")
 let trimStaticEnds = args.contains("--trim-static-ends")
@@ -59,6 +60,11 @@ let extraZoom = doubleFlag("--zoom=", default: 1.0)
 let extraShiftX = doubleFlag("--shift-x=", default: 0.0)
 let extraShiftY = doubleFlag("--shift-y=", default: 0.0)
 let closeLoopFrames = max(0, Int(round(doubleFlag("--close-loop=", default: 0.0))))
+let endKeyframePath: String? = {
+    guard let arg = args.first(where: { $0.hasPrefix("--end-keyframe=") }) else { return nil }
+    let p = arg.replacingOccurrences(of: "--end-keyframe=", with: "")
+    return p.isEmpty ? nil : p
+}()
 
 let outW = 768
 let outH = 512
@@ -178,6 +184,41 @@ func computeFullMAD(_ a: [UInt8], _ b: [UInt8]) -> Double {
 }
 
 var thumbs = rawPBs.map { thumbRGB($0) }
+
+// Stage 0.1: Exact End-Keyframe Lock (eliminates Veo 3.1 Lite's 7-frame tail overshoot `f185..f191` where the
+// exact target end keyframe lands at `f183..f185` and the remaining frames extrapolate past the target pose!).
+if let ekPath = endKeyframePath, FileManager.default.fileExists(atPath: ekPath),
+   let ciEnd = CIImage(contentsOf: URL(fileURLWithPath: ekPath), options: [.applyOrientationProperty: true]) {
+    let sx = CGFloat(tw) / ciEnd.extent.width
+    let sy = CGFloat(th) / ciEnd.extent.height
+    let scaledEnd = ciEnd.transformed(by: CGAffineTransform(scaleX: sx, y: sy))
+    var targetEndThumb = [UInt8](repeating: 0, count: tw * th * 4)
+    ciCtx.render(scaledEnd, toBitmap: &targetEndThumb, rowBytes: tw * 4, bounds: CGRect(x: 0, y: 0, width: tw, height: th), format: .RGBA8, colorSpace: cs)
+
+    let origN = rawPBs.count
+    let scanStart = max(12, Int(Double(origN) * 0.72))
+    var bestEnd = origN - 1
+    var bestD = computeFullMAD(thumbs[bestEnd], targetEndThumb)
+    let lastD = bestD
+    for idx in scanStart..<(origN - 1) {
+        let d = computeFullMAD(thumbs[idx], targetEndThumb)
+        if d < bestD {
+            bestD = d
+            bestEnd = idx
+        }
+    }
+    if bestEnd < origN - 1 && bestD < 5.0 && (lastD > bestD + 0.35 || bestEnd >= origN - 12) {
+        // For closed-ring loops where `bestEnd` equals `f0`, drop the exact duplicate endpoint frame so the
+        // ring wraps smoothly `bestEnd-1 -> f0` with zero duplicate hesitation!
+        let isDupLoopEnd = looping && bestEnd > 24 && computeFullMAD(thumbs[0], thumbs[bestEnd]) < 3.5
+        let keepLast = isDupLoopEnd ? (bestEnd - 1) : bestEnd
+        rawPBs = Array(rawPBs[0...keepLast])
+        thumbs = Array(thumbs[0...keepLast])
+        print(String(format: "==> [End-Keyframe Lock] Trimmed tail overshoot: kept 0..%d of %d (bestEnd=f%d MAD=%.2f vs last MAD=%.2f)",
+                     keepLast, origN, bestEnd, bestD, lastD))
+    }
+}
+
 let origFirstThumb = thumbs[0]
 let origLastThumb = thumbs.last!
 
@@ -1145,11 +1186,11 @@ print("==> [Stage 3] Running Vision cutout on \(outFrameCount) exact \(String(fo
 var cutouts: [CGImage] = []
 var croppedSources: [CGImage] = []
 cutouts.reserveCapacity(outFrameCount)
-if smoothAlpha { croppedSources.reserveCapacity(outFrameCount) }
+if smoothAlpha || rescueWhiteFur { croppedSources.reserveCapacity(outFrameCount) }
 for (_, pbOpt) in finalPBs.enumerated() {
     guard let pb = pbOpt, let cg = cutoutExactCanvas(pb) else { continue }
     cutouts.append(cg)
-    if smoothAlpha {
+    if smoothAlpha || rescueWhiteFur {
         let ciInput = CIImage(cvPixelBuffer: pb)
         if let fullSrc = ciCtx.createCGImage(ciInput, from: ciInput.extent),
            let cropSrc = fullSrc.cropping(to: cropBox) {
@@ -1165,6 +1206,106 @@ for (_, pbOpt) in finalPBs.enumerated() {
 guard cutouts.count >= 12 else {
     fputs("ERROR: Vision cutout produced too few frames.\n", stderr)
     exit(1)
+}
+
+// Stage 3.35: Connected White-Fur Vision-Dropout Rescue (--rescue-white-fur).
+// When Vision momentarily drops a bright white tail/ear against pure #FFFFFF studio background on a frame,
+// flood-fill from that frame's opaque subject mask into connected non-white fur pixels (minRGB <= 245,
+// above floor band) that lie within the temporal neighbor mask envelope — restoring crisp real pixels from
+// the current frame with ZERO ghost trail on pure #FFFFFF background!
+if rescueWhiteFur && croppedSources.count == cutouts.count {
+    let cw = cutouts[0].width, ch = cutouts[0].height
+    let byteCount = cw * ch * 4
+    var cutBufs: [[UInt8]] = cutouts.map { extractRGBA(from: $0) ?? [UInt8](repeating: 0, count: byteCount) }
+    let srcBufs: [[UInt8]] = croppedSources.map { extractRGBA(from: $0) ?? [UInt8](repeating: 0, count: byteCount) }
+    let cnt = cutBufs.count
+    let floorCutoffY = Int(Double(ch) * 0.87)
+    let dxs = [-1, 1, 0, 0], dys = [0, 0, -1, 1]
+    var totalRescued = 0
+
+    // Snapshot original alpha before rescuing so neighbor envelope is unbiased
+    let origAlpha: [[UInt8]] = cutBufs.map { buf in
+        var a = [UInt8](repeating: 0, count: cw * ch)
+        for idx in 0..<(cw * ch) { a[idx] = buf[idx * 4 + 3] }
+        return a
+    }
+
+    for i in 0..<cnt {
+        let src = srcBufs[i]
+        let curA = origAlpha[i]
+        let prev1 = origAlpha[looping ? (i - 1 + cnt) % cnt : max(0, i - 1)]
+        let next1 = origAlpha[looping ? (i + 1) % cnt : min(cnt - 1, i + 1)]
+        let prev2 = origAlpha[looping ? (i - 2 + cnt) % cnt : max(0, i - 2)]
+        let next2 = origAlpha[looping ? (i + 2) % cnt : min(cnt - 1, i + 2)]
+
+        var visited = [Bool](repeating: false, count: cw * ch)
+        var rescued = [Bool](repeating: false, count: cw * ch)
+        var queue: [Int] = []
+        queue.reserveCapacity(4096)
+
+        // Seed BFS from existing opaque foreground boundary pixels
+        for y in 0..<floorCutoffY {
+            let row = y * cw
+            for x in 0..<cw {
+                let idx = row + x
+                if curA[idx] >= 200 {
+                    visited[idx] = true
+                    let adjEmpty = (x > 0 && curA[idx - 1] < 200)
+                        || (x + 1 < cw && curA[idx + 1] < 200)
+                        || (y > 0 && curA[idx - cw] < 200)
+                        || (y + 1 < floorCutoffY && curA[idx + cw] < 200)
+                    if adjEmpty { queue.append(idx) }
+                }
+            }
+        }
+
+        var hd = 0
+        var frameRescued = 0
+        while hd < queue.count {
+            let c = queue[hd]; hd += 1
+            let cx = c % cw, cy = c / cw
+            for k in 0..<4 {
+                let nx = cx + dxs[k], ny = cy + dys[k]
+                if nx < 0 || nx >= cw || ny < 0 || ny >= floorCutoffY { continue }
+                let ni = ny * cw + nx
+                if visited[ni] { continue }
+                // Must be in temporal neighbor foreground envelope (prev1/next1/prev2/next2)
+                guard prev1[ni] >= 160 || next1[ni] >= 160 || (prev2[ni] >= 180 && next2[ni] >= 180) else { continue }
+                // Must be real non-pure-white fur in THIS frame's raw source (never pure #FFFFFF studio bg!)
+                let p = ni * 4
+                let r = Int(src[p]), g = Int(src[p + 1]), b = Int(src[p + 2])
+                let minC = min(r, min(g, b))
+                if minC <= 246 {
+                    visited[ni] = true
+                    rescued[ni] = true
+                    queue.append(ni)
+                    frameRescued += 1
+                }
+            }
+        }
+
+        if frameRescued > 0 {
+            var out = cutBufs[i]
+            for idx in 0..<(cw * ch) where rescued[idx] {
+                let p = idx * 4
+                let r = Int(src[p]), g = Int(src[p + 1]), b = Int(src[p + 2])
+                let minC = min(r, min(g, b))
+                // Soft anti-aliased ramp for very bright rim fur (240..246)
+                let newA = minC <= 238 ? 255 : max(Int(out[p + 3]), Int(round(Double(247 - minC) / 9.0 * 255.0)))
+                let af = Double(newA) / 255.0
+                out[p]     = UInt8(min(newA, max(0, Int(round(Double(r) * af)))))
+                out[p + 1] = UInt8(min(newA, max(0, Int(round(Double(g) * af)))))
+                out[p + 2] = UInt8(min(newA, max(0, Int(round(Double(b) * af)))))
+                out[p + 3] = UInt8(newA)
+            }
+            if let newCG = makeCGImage(from: &out, width: cw, height: ch) {
+                cutouts[i] = newCG
+                cutBufs[i] = out
+            }
+            totalRescued += frameRescued
+        }
+    }
+    print("==> [Stage 3.35] White-fur dropout rescue restored \(totalRescued) crisp fur pixel-frames")
 }
 
 // Stage 3.4: Optional Motion-Adaptive 5-Frame Temporal Alpha Stabilization (--smooth-alpha).

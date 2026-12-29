@@ -91,9 +91,8 @@
     "defaultFacing": "left",
     "defaultGroundHang": 0.037,
     "fullHeightOffsetY": -0.07,
-    "runStrideCount": 5,
     "poseScales": {
-      "drag": 1.35,
+      "drag": 1.24,
       "sleep": 1.0,
       "walk": 1.0
     },
@@ -102,12 +101,13 @@
       "run": 0.028,
       "land": 0.026
     },
-    "fullHeightClips": [],
-    "clipScales": {},
-    "clipOffsetsY": {},
+    "runStrideCount": 5,
     "fullHeightRootMotionMult": {
       "run": 0.78
-    }
+    },
+    "fullHeightClips": [],
+    "clipScales": {},
+    "clipOffsetsY": {}
   },
   "schemaVersion": 2,
   "id": "bagel",

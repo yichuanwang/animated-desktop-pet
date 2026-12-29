@@ -24,38 +24,22 @@ final class VisitToastController {
         dismissWorkItem?.cancel()
 
         let font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        let textSize = (message as NSString).size(withAttributes: [.font: font])
-        let padX: CGFloat = 16
+        let padX: CGFloat = 18
         let padY: CGFloat = 10
-        let width = min(420, max(160, ceil(textSize.width) + padX * 2))
-        let height = ceil(textSize.height) + padY * 2
-
         let screen = NSScreen.main ?? NSScreen.screens.first
         let vf = screen?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1200, height: 800)
-        let frame = NSRect(
-            x: round(vf.maxX - width - 18),
-            y: round(vf.maxY - height - 16),
-            width: width,
-            height: height
-        )
+        let maxPillWidth = min(560, max(240, vf.width - 36))
+        let maxTextWidth = maxPillWidth - padX * 2
 
         let p: NSPanel
         let tf: NSTextField
         if let existing = panel, let existingLabel = label {
             p = existing
             tf = existingLabel
-            p.setFrame(frame, display: true)
-            p.contentView?.frame = NSRect(origin: .zero, size: frame.size)
-            tf.frame = NSRect(
-                x: padX,
-                y: round((height - textSize.height) * 0.5) - 1,
-                width: width - padX * 2,
-                height: ceil(textSize.height) + 2
-            )
             tf.stringValue = message
         } else {
             p = NSPanel(
-                contentRect: frame,
+                contentRect: NSRect(x: 0, y: 0, width: 200, height: 36),
                 styleMask: [.borderless, .nonactivatingPanel],
                 backing: .buffered,
                 defer: false
@@ -68,10 +52,9 @@ final class VisitToastController {
             p.level = NSWindow.Level(rawValue: Int(CGWindowLevelForKey(.dockWindow)) + 2)
             p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
 
-            let container = NSView(frame: NSRect(origin: .zero, size: frame.size))
+            let container = NSView(frame: NSRect(x: 0, y: 0, width: 200, height: 36))
             container.wantsLayer = true
             container.layer?.backgroundColor = NSColor(calibratedWhite: 0.10, alpha: 0.86).cgColor
-            container.layer?.cornerRadius = height * 0.5
             container.layer?.borderColor = NSColor(calibratedWhite: 1.0, alpha: 0.22).cgColor
             container.layer?.borderWidth = 0.75
 
@@ -80,18 +63,37 @@ final class VisitToastController {
             tf.textColor = .white
             tf.alignment = .center
             tf.lineBreakMode = .byTruncatingTail
-            tf.frame = NSRect(
-                x: padX,
-                y: round((height - textSize.height) * 0.5) - 1,
-                width: width - padX * 2,
-                height: ceil(textSize.height) + 2
-            )
+            tf.usesSingleLineMode = true
+            tf.maximumNumberOfLines = 1
             container.addSubview(tf)
             p.contentView = container
             p.alphaValue = 0.0
             panel = p
             label = tf
         }
+
+        // Measure via NSTextField's actual cell (accurate for CJK + Color Emoji + AppKit cell margins)
+        let measured = tf.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: maxTextWidth, height: 60))
+            ?? tf.fittingSize
+        let textW = min(maxTextWidth, ceil(measured.width) + 6)
+        let textH = ceil(measured.height)
+        let width = min(maxPillWidth, max(160, textW + padX * 2))
+        let height = max(34, textH + padY * 2)
+
+        let frame = NSRect(
+            x: round(vf.maxX - width - 18),
+            y: round(vf.maxY - height - 16),
+            width: width,
+            height: height
+        )
+        p.setFrame(frame, display: true)
+        p.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+        tf.frame = NSRect(
+            x: padX,
+            y: round((height - textH) * 0.5),
+            width: width - padX * 2,
+            height: textH
+        )
 
         p.contentView?.layer?.cornerRadius = height * 0.5
         p.orderFrontRegardless()
@@ -147,7 +149,8 @@ final class VisitCoordinator: NSObject {
 
     final class IncomingSession {
         let id = UUID().uuidString
-        let link: VisitLink
+        let link: VisitLink?
+        let isLocalCompanion: Bool
         var profile: VisitPetProfile?
         var protocolVersion: Int = 1
         var accepted = false
@@ -161,12 +164,23 @@ final class VisitCoordinator: NSObject {
 
         init(link: VisitLink) {
             self.link = link
+            self.isLocalCompanion = false
+        }
+
+        init(localProfile: VisitPetProfile) {
+            self.link = nil
+            self.isLocalCompanion = true
+            self.profile = localProfile
+            self.accepted = true
+            self.entered = true
+            self.byeAlreadySent = true
         }
     }
 
     static let maxConcurrentVisitors = 2
 
     private weak var residentEngine: PetEngine?
+    private lazy var choreographer = SocialChoreographer(resident: residentEngine)
     let isGuestOnlyMode: Bool
     let network: VisitNetwork
     private let toast = VisitToastController()
@@ -282,6 +296,67 @@ final class VisitCoordinator: NSObject {
         }.sorted { $0.profile.badgeText.localizedStandardCompare($1.profile.badgeText) == .orderedAscending }
     }
 
+    var hasLocalVisitor: Bool {
+        incomingSessions.values.contains { $0.isLocalCompanion && $0.visitorEngine != nil }
+    }
+
+    var canTriggerSocialBeat: Bool {
+        guard let resident = residentEngine, resident.isOnDesktopFloor else { return false }
+        return incomingSessions.values.contains { $0.visitorEngine != nil }
+    }
+
+    /// Invites another locally installed Pet Pack onto the desktop for dual-pet companion visiting
+    /// using the exact same `PetEngine(.visitor)` + `SocialChoreographer` pipeline as LAN/Tailscale visits.
+    func inviteLocalPetToVisit(packID: String) {
+        guard !isGuestOnlyMode else { return }
+        if incomingSessions.values.contains(where: { $0.profile?.packID == packID }) {
+            return
+        }
+        let activeCount = incomingSessions.values.filter { $0.accepted || $0.entered }.count
+        if activeCount >= Self.maxConcurrentVisitors {
+            if let existingLocal = incomingSessions.values.first(where: { $0.isLocalCompanion }) {
+                existingLocal.visitorEngine?.departVisitorNow(bannerText: nil)
+            } else {
+                return
+            }
+        }
+
+        let pack = PetPackStore.shared.pack(id: packID)
+        let profile = VisitPetProfile(
+            peerID: "local-companion-\(pack.id)",
+            petName: pack.manifest.shortName,
+            ownerName: ownerName,
+            packID: pack.id,
+            species: pack.manifest.species.rawValue,
+            treatLabel: pack.manifest.treat.label
+        )
+        let session = IncomingSession(localProfile: profile)
+        incomingSessions[session.id] = session
+
+        let fromRight: Bool = {
+            if let resident = residentEngine {
+                let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
+                return resident.currentFootCenter.x < vf.midX
+            }
+            return Bool.random()
+        }()
+        spawnVisitorEngine(for: session, profile: profile, fromRight: fromRight, stayDurationOverride: 180)
+    }
+
+    func dismissLocalVisitors() {
+        for session in incomingSessions.values where session.isLocalCompanion {
+            if let ve = session.visitorEngine {
+                ve.departVisitorNow(bannerText: nil)
+            } else {
+                finishIncomingSession(session, sendBye: false, reason: "local_dismiss")
+            }
+        }
+    }
+
+    func triggerSocialBeatNow() {
+        choreographer.triggerSocialBeatNow()
+    }
+
     // MARK: - Init & Lifecycle
 
     init(residentEngine: PetEngine?) {
@@ -333,6 +408,10 @@ final class VisitCoordinator: NSObject {
         residentEngine?.onResidentAutonomousVisitTrigger = { [weak self] in
             self?.maybeStartAutonomousVisit()
         }
+        residentEngine?.onResidentHumanInteraction = { [weak self] in
+            guard let self, let resident = self.residentEngine else { return }
+            self.choreographer.handleHumanInteracted(with: resident)
+        }
     }
 
     func showToast(_ message: String, duration: TimeInterval = 3.8) {
@@ -345,6 +424,7 @@ final class VisitCoordinator: NSObject {
     }
 
     func stop() {
+        choreographer.stopAll()
         recallResident(silent: true, walkBackIn: false)
         dismissAllVisitors(reason: "quit", immediate: true)
         network.stop()
@@ -895,7 +975,7 @@ final class VisitCoordinator: NSObject {
             session.protocolVersion = version
             // Prevent accidentally sending a pet to our own Mac over loopback/Tailscale IP
             if profile.peerID == network.selfPeerID {
-                session.link.send(.busy(reason: "self"), thenClose: true)
+                session.link?.send(.busy(reason: "self"), thenClose: true)
                 return
             }
             // Reject duplicate visitor from the same peer
@@ -903,26 +983,26 @@ final class VisitCoordinator: NSObject {
                 other !== session && other.profile?.peerID == profile.peerID
             }
             if alreadyHere {
-                session.link.send(.busy(reason: "duplicate"), thenClose: true)
+                session.link?.send(.busy(reason: "duplicate"), thenClose: true)
                 return
             }
             let activeOrAcceptedCount = incomingSessions.values.filter { $0 !== session && ($0.accepted || $0.entered) }.count
             if activeOrAcceptedCount >= Self.maxConcurrentVisitors {
-                session.link.send(.busy(reason: "full"), thenClose: true)
+                session.link?.send(.busy(reason: "full"), thenClose: true)
                 return
             }
 
             switch doorMode {
             case .dnd:
-                session.link.send(.busy(reason: "dnd"), thenClose: true)
+                session.link?.send(.busy(reason: "dnd"), thenClose: true)
             case .open:
                 acceptIncomingSession(session)
             case .knock:
                 if isAskingKnockPermission {
-                    session.link.send(.busy(reason: "busy"), thenClose: true)
+                    session.link?.send(.busy(reason: "busy"), thenClose: true)
                     return
                 }
-                session.link.send(.answering)
+                session.link?.send(.answering)
                 session.handshakeTimer?.cancel()
                 let extended = DispatchWorkItem { [weak self, weak session] in
                     guard let self, let session, !session.entered else { return }
@@ -966,13 +1046,13 @@ final class VisitCoordinator: NSObject {
         case .recall, .bye:
             session.byeAlreadySent = true
             if let ve = session.visitorEngine {
-                ve.departVisitorNow(bannerText: "🏠 主人叫我回家啦~")
+                ve.departVisitorNow(bannerText: nil)
             } else {
                 finishIncomingSession(session, sendBye: false, reason: "recalled")
             }
 
         case .ping:
-            session.link.send(.pong)
+            session.link?.send(.pong)
 
         case .pong, .welcome, .answering, .busy, .happened, .requestPack:
             break
@@ -984,7 +1064,7 @@ final class VisitCoordinator: NSObject {
         let timer = DispatchWorkItem { [weak self, weak session] in
             guard let self, let session, session.isSyncingPack, !session.entered else { return }
             NSLog("[PawMate] Incoming pack sync timed out for \(session.profile?.packID ?? "?")")
-            session.link.send(.packFailed(reason: "timeout"), thenClose: true)
+            session.link?.send(.packFailed(reason: "timeout"), thenClose: true)
             self.finishIncomingSession(session, sendBye: false, reason: "sync_timeout")
         }
         session.handshakeTimer = timer
@@ -1023,7 +1103,7 @@ final class VisitCoordinator: NSObject {
                 NSLog("[PawMate] Visitor pack sync failed for '\(profile.packID)': \(reason)")
                 session.packReceiver = nil
                 session.isSyncingPack = false
-                session.link.send(.packFailed(reason: reason), thenClose: true)
+                session.link?.send(.packFailed(reason: reason), thenClose: true)
                 self.finishIncomingSession(session, sendBye: false, reason: "pack_failed_\(reason)")
             }
 
@@ -1033,7 +1113,7 @@ final class VisitCoordinator: NSObject {
                 return "（约 \(mb) MB）"
             }()
             toast.show("📦 首次接待，正在接收 \(profile.ownerName) 家 \(profile.petName) 的形象包\(sizeNote)…", duration: 4.5)
-            session.link.send(.requestPack(packID: profile.packID))
+            session.link?.send(.requestPack(packID: profile.packID))
             return
         }
 
@@ -1051,7 +1131,7 @@ final class VisitCoordinator: NSObject {
         }
         session.handshakeTimer = enterTimer
         DispatchQueue.main.asyncAfter(deadline: .now() + 35.0, execute: enterTimer)
-        session.link.send(.welcome(hostName: ownerName, version: VisitMessage.currentProtocolVersion))
+        session.link?.send(.welcome(hostName: ownerName, version: VisitMessage.currentProtocolVersion))
     }
 
     private func askHostPermission(for session: IncomingSession, profile: VisitPetProfile) {
@@ -1070,13 +1150,18 @@ final class VisitCoordinator: NSObject {
         if response == .alertFirstButtonReturn {
             acceptIncomingSession(session)
         } else {
-            session.link.send(.busy(reason: "declined"), thenClose: true)
+            session.link?.send(.busy(reason: "declined"), thenClose: true)
             finishIncomingSession(session, sendBye: false, reason: "declined")
         }
     }
 
-    private func spawnVisitorEngine(for session: IncomingSession, profile: VisitPetProfile, fromRight: Bool) {
-        let stayDuration = TimeInterval.random(in: 45...90)
+    private func spawnVisitorEngine(
+        for session: IncomingSession,
+        profile: VisitPetProfile,
+        fromRight: Bool,
+        stayDurationOverride: TimeInterval? = nil
+    ) {
+        let stayDuration = stayDurationOverride ?? TimeInterval.random(in: 55...95)
         let targetDisplay = residentEngine?.currentDisplayID ?? (NSScreen.main ?? NSScreen.screens.first)?.displayID
         let ve = PetEngine(
             role: .visitor(profile: profile, stayDuration: stayDuration),
@@ -1091,12 +1176,21 @@ final class VisitCoordinator: NSObject {
             guard let resident = self?.residentEngine, !resident.isHidden, !resident.isAwayVisiting else { return nil }
             return resident.currentFootCenter
         }
-        ve.onVisitorArrivedOnScreen = { [weak self] visitorX in
-            self?.residentEngine?.greetVisitor(at: visitorX)
+        ve.onVisitorArrivedOnScreen = { [weak self, weak ve] visitorX in
+            guard let self, let ve else { return }
+            self.residentEngine?.greetVisitor(at: visitorX)
+            self.choreographer.handleVisitorArrived(ve)
         }
-        ve.onVisitorInteraction = { [weak self, weak session] kind in
+        ve.onVisitorInteraction = { [weak self, weak session, weak ve] kind in
             guard let self, let session else { return }
             self.notifyOwnerOfInteraction(session: session, kind: kind)
+            if let ve, (kind == .pet || kind == .feed) {
+                self.choreographer.handleHumanInteracted(with: ve)
+            }
+        }
+        ve.onRequestSocialFarewell = { [weak self, weak ve] onReadyToWalkOut in
+            guard let self, let ve else { return false }
+            return self.choreographer.beginFarewell(for: ve, onReadyToWalkOut: onReadyToWalkOut)
         }
         ve.onVisitorRequestContextMenu = { [weak self, weak session] in
             guard let self, let session else { return NSMenu() }
@@ -1108,24 +1202,29 @@ final class VisitCoordinator: NSObject {
         }
 
         session.visitorEngine = ve
-        session.pingTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak session] _ in
-            session?.link.send(.ping)
+        choreographer.attachVisitor(ve)
+        if session.link != nil {
+            session.pingTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { [weak session] _ in
+                session?.link?.send(.ping)
+            }
         }
 
         // Land comfortably beside the resident pet if resident is on screen; otherwise walk nicely into the room
         var targetX: CGFloat?
         if let resident = residentEngine, !resident.isHidden && !resident.isAwayVisiting {
             let rx = resident.currentFootCenter.x
-            let offset: CGFloat = fromRight ? 155 : -155
+            let offset: CGFloat = fromRight ? 165 : -165
             targetX = rx + offset
         }
 
         ve.beginWalkInFromVisit(
             fromRight: fromRight,
             targetX: targetX,
-            bannerText: "👋 \(profile.petName) 来串门啦~"
+            bannerText: nil
         )
-        toast.show("🐾 \(profile.ownerName) 家的 \(profile.petName) 来串门啦~")
+        if !session.isLocalCompanion {
+            toast.show("🐾 \(profile.ownerName) 家的 \(profile.petName) 来串门啦~")
+        }
         onStateChanged?()
     }
 
@@ -1141,7 +1240,7 @@ final class VisitCoordinator: NSObject {
 
         if let ve = session.visitorEngine {
             // Walk smoothly off screen instead of vanishing mid-frame!
-            ve.departVisitorNow(bannerText: "👋 拜拜啦~")
+            ve.departVisitorNow(bannerText: nil)
         } else {
             incomingSessions.removeValue(forKey: session.id)
             onStateChanged?()
@@ -1159,12 +1258,15 @@ final class VisitCoordinator: NSObject {
 
         if sendBye && !session.byeAlreadySent {
             session.byeAlreadySent = true
-            session.link.send(.bye(reason: reason), thenClose: true)
+            session.link?.send(.bye(reason: reason), thenClose: true)
         } else {
-            session.link.close()
+            session.link?.close()
         }
 
-        session.visitorEngine?.teardown()
+        if let ve = session.visitorEngine {
+            choreographer.detachVisitor(ve)
+            ve.teardown()
+        }
         session.visitorEngine = nil
         incomingSessions.removeValue(forKey: session.id)
         onStateChanged?()
@@ -1177,8 +1279,8 @@ final class VisitCoordinator: NSObject {
                 finishIncomingSession(session, sendBye: true, reason: reason)
             } else {
                 session.byeAlreadySent = true
-                session.link.send(.bye(reason: reason), thenClose: true)
-                session.visitorEngine?.departVisitorNow(bannerText: "👋 拜拜啦~")
+                session.link?.send(.bye(reason: reason), thenClose: true)
+                session.visitorEngine?.departVisitorNow(bannerText: nil)
             }
         }
     }
@@ -1186,13 +1288,16 @@ final class VisitCoordinator: NSObject {
     // MARK: - Host Interactions & Visitor Context Menu
 
     private func notifyOwnerOfInteraction(session: IncomingSession, kind: VisitInteractionKind) {
-        session.link.send(.happened(interaction: kind, actorName: ownerName))
+        session.link?.send(.happened(interaction: kind, actorName: ownerName))
     }
 
     func performHostAction(_ kind: VisitInteractionKind, onSessionID sessionID: String) {
         guard let session = incomingSessions[sessionID], let ve = session.visitorEngine else { return }
         notifyOwnerOfInteraction(session: session, kind: kind)
         ve.receiveHostTreat(kind: kind)
+        if kind == .pet || kind == .feed {
+            choreographer.handleHumanInteracted(with: ve)
+        }
     }
 
     func buildVisitorContextMenu(for session: IncomingSession) -> NSMenu {

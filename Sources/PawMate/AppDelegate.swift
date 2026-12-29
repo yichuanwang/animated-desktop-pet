@@ -570,7 +570,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             sub.addItem(guestHeader)
 
             for visitor in visitors {
-                let guestItem = NSMenuItem(title: "🐱 \(visitor.profile.badgeText)", action: nil, keyEquivalent: "")
+                let packEmoji = PetPackStore.shared.pack(id: visitor.profile.packID).manifest.ui.statusBarEmoji
+                let guestItem = NSMenuItem(title: "\(packEmoji) \(visitor.profile.badgeText)", action: nil, keyEquivalent: "")
                 let guestMenu = NSMenu()
 
                 let petAct = NSMenuItem(title: "💗 摸摸头", action: #selector(treatVisitorPet(_:)), keyEquivalent: "")
@@ -594,6 +595,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 guestItem.submenu = guestMenu
                 sub.addItem(guestItem)
+            }
+
+            if vc.canTriggerSocialBeat {
+                let interactItem = NSMenuItem(title: "🐾 来一段双宠互动", action: #selector(triggerDualPetInteraction), keyEquivalent: "")
+                interactItem.target = self
+                sub.addItem(interactItem)
+            }
+            sub.addItem(.separator())
+        }
+
+        // 2b. Local dual-pet companion visiting (summon another installed pet onto this Mac)
+        if let resident = engine, !resident.isAwayVisiting {
+            let visitingPackIDs = Set(visitors.map { $0.profile.packID })
+            let inviteCandidates = PetPackStore.shared.packs.filter {
+                $0.id != resident.currentPackID && !visitingPackIDs.contains($0.id)
+            }
+            if !inviteCandidates.isEmpty {
+                let localMenu = NSMenu()
+                for pack in inviteCandidates {
+                    let item = NSMenuItem(
+                        title: pack.manifest.displayName,
+                        action: #selector(inviteLocalPetToVisit(_:)),
+                        keyEquivalent: ""
+                    )
+                    item.target = self
+                    item.representedObject = pack.id
+                    localMenu.addItem(item)
+                }
+                let localRoot = NSMenuItem(title: "🐾 喊另一只宠物来串门", action: nil, keyEquivalent: "")
+                localRoot.submenu = localMenu
+                sub.addItem(localRoot)
+            }
+            if vc.hasLocalVisitor {
+                let dismissLocal = NSMenuItem(title: "👋 送本地串门宠回家", action: #selector(dismissLocalVisitors), keyEquivalent: "")
+                dismissLocal.target = self
+                sub.addItem(dismissLocal)
             }
             sub.addItem(.separator())
         }
@@ -730,6 +767,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let peerID = sender.representedObject as? String,
               let peer = visitCoordinator.peers.first(where: { $0.id == peerID }) else { return }
         visitCoordinator.sendResidentToVisit(peer: peer, manual: true)
+    }
+
+    @objc private func inviteLocalPetToVisit(_ sender: NSMenuItem) {
+        guard let packID = sender.representedObject as? String else { return }
+        visitCoordinator?.inviteLocalPetToVisit(packID: packID)
+    }
+
+    @objc private func dismissLocalVisitors() {
+        visitCoordinator?.dismissLocalVisitors()
+    }
+
+    @objc private func triggerDualPetInteraction() {
+        visitCoordinator?.triggerSocialBeatNow()
     }
 
     @objc private func visitDirectFriend(_ sender: NSMenuItem) {

@@ -360,7 +360,8 @@ func cmdExtractSprites(clipsDir: String, spritesDir: String, mappingJSON: String
         let movURL = clipsURL.appendingPathComponent("\(clipName).mov")
         guard fm.fileExists(atPath: movURL.path) else { continue }
         guard let summary = decodeClipSummary(movURL) else { continue }
-        let chosen = (clipName == "idle") ? summary.firstFrame : (summary.middleFrame ?? summary.firstFrame)
+        let useFirstFrame = (clipName == "idle" || spriteName == "fall" || clipName == "land")
+        let chosen = useFirstFrame ? summary.firstFrame : (summary.middleFrame ?? summary.firstFrame)
         guard let cg = chosen else { continue }
         let outPNG = spritesURL.appendingPathComponent("\(spriteName).png")
         do {

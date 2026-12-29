@@ -554,7 +554,7 @@ def stage_package(
     if dry_run:
         log(f"  [dry-run] Would process {len(selected_clips)} raw MP4(s) from {raw_dir} using {ANE_SCRIPT.name}:")
         for c in selected_clips:
-            flags = list(c.get("flags", [])) + [f"--fps={c.get('fps', 24)}"]
+            flags = list(c.get("flags", [])) + [f"--fps={c.get('fps', 60)}"]
             log(f"    {c['name']}.mp4 -> Clips/{c['name']}.mov (mode={c['mode']}, {' '.join(flags)})")
         log(f"  [dry-run] Would extract fallback RGBA sprites -> {sprites_out}")
         log(f"  [dry-run] Would calibrate clipScales/clipOffsetsY & write v2 manifest -> {pack_dir / 'manifest.json'}")
@@ -580,10 +580,15 @@ def stage_package(
 
         spec = clip_specs_by_name.get(name, {})
         mode = spec.get("mode", "natural")
-        fps = int(spec.get("fps", 24))
+        fps = int(spec.get("fps", 60))
         flags = list(spec.get("flags", ["--native-frames", "--smooth-alpha"]))
         if not any(f.startswith("--fps=") for f in flags):
             flags.append(f"--fps={fps}")
+        last_kf_name = spec.get("lastKeyframe")
+        if last_kf_name and not any(f.startswith("--end-keyframe=") for f in flags):
+            kf_path = raw_dir.parent / "keyframes" / f"{last_kf_name}.jpg"
+            if kf_path.exists():
+                flags.append(f"--end-keyframe={kf_path}")
 
         probe = run_helper("probe-video", str(raw_mp4))
         src_dur = max(0.5, float(probe.get("duration", spec.get("durationSeconds", 6.0))))
@@ -1027,6 +1032,7 @@ def parse_args() -> argparse.Namespace:
         description="Generate a PawMate PetPack v2 (Cat or Dog) from pet photos and/or videos."
     )
     p.add_argument("--species", choices=["cat", "dog"], help="Pet species template ('cat' or 'dog').")
+    p.add_argument("--sex", choices=["female", "male", "unspecified"], default="unspecified", help="Pet sex for anatomical accuracy in keyframes & video prompts ('female' or 'male').")
     p.add_argument("--id", dest="pack_id", help="ASCII pack folder ID (e.g. 'corgi-doudou', 'ragdoll-mimi').")
     p.add_argument("--name", dest="short_name", help="Pet short name shown in UI & visitor badge (e.g. '豆豆').")
     p.add_argument("--display-name", help="Optional full menu display name (default: '🐶 <name>' / '🐱 <name>').")
@@ -1061,6 +1067,10 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--work-dir", help="Working directory for refs/keyframes/raw_videos (default: PetPackWork/<id>).")
     p.add_argument("--out-dir", help="Output PetPack directory (default: <work-dir>/pack/<id>; or pack dir for --stage validate).")
+    p.add_argument(
+        "--extra-actions",
+        help="Optional JSON file declaring pet-specific extra customActions, keyframes, and clips (auto-loaded from <work-dir>/extra_actions.json if present).",
+    )
     p.add_argument(
         "--image-model",
         default="gemini-nano-banana-3",
@@ -1110,6 +1120,59 @@ def main() -> None:
         if args.work_dir
         else (REPO_ROOT / "PetPackWork" / pack_id)
     )
+    extra_actions_path = (
+        Path(args.extra_actions).expanduser().resolve()
+        if args.extra_actions
+        else (work_dir / "extra_actions.json")
+    )
+    if extra_actions_path.exists():
+        extra = json.loads(extra_actions_path.read_text(encoding="utf-8"))
+        if args.sex == "unspecified" and extra.get("sex") in {"female", "male"}:
+            args.sex = extra["sex"]
+        for k, v in extra.get("keyframes", {}).items():
+            tpl.setdefault("keyframes", {})[k] = v
+        for section, override_key in [
+            ("behavior", "behaviorOverrides"),
+            ("rendering", "renderingOverrides"),
+            ("ui", "uiOverrides"),
+        ]:
+            if override_key in extra and isinstance(extra[override_key], dict):
+                tpl.setdefault("manifestDefaults", {}).setdefault(section, {}).update(extra[override_key])
+        existing_act_idx = {a["id"]: i for i, a in enumerate(tpl.get("customActions", []))}
+        for act in extra.get("customActions", []):
+            if act["id"] in existing_act_idx:
+                tpl["customActions"][existing_act_idx[act["id"]]] = act
+            else:
+                tpl.setdefault("customActions", []).append(act)
+        existing_clip_idx = {c["name"]: i for i, c in enumerate(tpl.get("clips", []))}
+        for clip in extra.get("clips", []):
+            if clip["name"] in existing_clip_idx:
+                tpl["clips"][existing_clip_idx[clip["name"]]] = clip
+            else:
+                tpl.setdefault("clips", []).append(clip)
+        log(
+            f"==> Loaded pet-specific extra actions from {extra_actions_path.name}: "
+            f"{[a['id'] for a in extra.get('customActions', [])]}"
+        )
+    if args.sex == "female":
+        female_note = (
+            " Strictly a female dog with a completely smooth, clean, flat furry underline and belly "
+            "(zero male anatomy)."
+            if args.species == "dog"
+            else " Strictly a female cat with a completely smooth fluffy belly."
+        )
+        tpl.setdefault("studioStyle", {})["identityLock"] = (
+            tpl.get("studioStyle", {}).get("identityLock", "") + female_note
+        ).strip()
+        for clip in tpl.get("clips", []):
+            p = clip.get("prompt", "")
+            if "female" not in p.lower():
+                clip["prompt"] = p.rstrip() + " Maintain exact female anatomy with a smooth clean furry belly underline."
+    elif args.sex == "male":
+        tpl.setdefault("studioStyle", {})["identityLock"] = (
+            tpl.get("studioStyle", {}).get("identityLock", "") + f" Strictly a male {args.species}."
+        ).strip()
+
     pack_dir = (
         Path(args.out_dir).expanduser().resolve()
         if args.out_dir

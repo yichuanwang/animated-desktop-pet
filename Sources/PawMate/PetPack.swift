@@ -108,6 +108,10 @@ struct PetPackManifest: Codable {
         var requiresClip: Bool
         var playVoice: Bool
         var voiceBubble: String?
+        /// Optional horizontal ground speed (pt/s at 1.0x size) for moving custom actions (e.g. crawling, rolling, scooting).
+        var moveSpeed: Double?
+        /// Optional normalized [startFrac, endFrac] window within the clip where `moveSpeed` applies (default [0, 1]).
+        var movePhaseRange: [Double]?
         var variants: [Variant]
 
         var closedDurationRange: ClosedRange<TimeInterval> {
@@ -140,6 +144,8 @@ struct PetPackManifest: Codable {
             requiresClip: Bool = true,
             playVoice: Bool = false,
             voiceBubble: String? = nil,
+            moveSpeed: Double? = nil,
+            movePhaseRange: [Double]? = nil,
             variants: [Variant] = []
         ) {
             self.id = id
@@ -159,6 +165,8 @@ struct PetPackManifest: Codable {
             self.requiresClip = requiresClip
             self.playVoice = playVoice
             self.voiceBubble = voiceBubble
+            self.moveSpeed = moveSpeed
+            self.movePhaseRange = movePhaseRange
             self.variants = variants
         }
 
@@ -181,6 +189,8 @@ struct PetPackManifest: Codable {
             requiresClip = try c.decodeIfPresent(Bool.self, forKey: .requiresClip) ?? true
             playVoice = try c.decodeIfPresent(Bool.self, forKey: .playVoice) ?? false
             voiceBubble = try c.decodeIfPresent(String.self, forKey: .voiceBubble)
+            moveSpeed = try c.decodeIfPresent(Double.self, forKey: .moveSpeed)
+            movePhaseRange = try c.decodeIfPresent([Double].self, forKey: .movePhaseRange)
             variants = try c.decodeIfPresent([Variant].self, forKey: .variants) ?? []
         }
     }
@@ -815,10 +825,11 @@ final class PetPackStore {
     let visitorCacheDirectory: URL
     private let legacyUserPetsDirectory: URL
 
-    /// Maps legacy `PetSkin` raw values (`default` / `pigHat`) to canonical Pet Pack IDs.
+    /// Maps legacy `PetSkin` / retired pack IDs (`default` / `pigHat` / `zhumi-pighat`) to canonical Pet Pack IDs.
     private static let legacyIDAliases: [String: String] = [
         "default": "zhumi",
-        "pigHat": "zhumi-pighat"
+        "pigHat": "zhumi",
+        "zhumi-pighat": "zhumi"
     ]
 
     private init() {

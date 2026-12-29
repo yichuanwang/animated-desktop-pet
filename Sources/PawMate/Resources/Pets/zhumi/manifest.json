@@ -82,6 +82,22 @@
       "keyEquivalent": "i",
       "fallbackPose": "idle",
       "requiresClip": true
+    },
+    {
+      "id": "pighat",
+      "title": "🐷 戴小猪帽",
+      "clip": "pighat",
+      "hub": "seated",
+      "loop": true,
+      "durationRange": [14, 24],
+      "weight": 0.10,
+      "activeWeight": 0.12,
+      "allowOnWindow": false,
+      "allowLateNight": true,
+      "energyDrainSeconds": 150,
+      "keyEquivalent": "k",
+      "fallbackPose": "idle",
+      "requiresClip": true
     }
   ],
   "capabilities": {
@@ -134,7 +150,9 @@
       "jump_up",
       "jump_down",
       "step_up",
-      "step_down"
+      "step_down",
+      "sniff_greet",
+      "paw_boop"
     ],
     "fullHeightOffsetY": -0.070,
     "walkSecondarySeamTime": 1.33,
@@ -169,6 +187,8 @@
       "jump_down": 1.16,
       "step_up": 1.16,
       "step_down": 1.16,
+      "sniff_greet": 1.16,
+      "paw_boop": 1.16,
       "turn": 1.30
     },
     "clipOffsetsY": {

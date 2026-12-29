@@ -318,10 +318,8 @@ struct VisitPeer: Equatable {
         let base: String
         if isGuestOnlyHost {
             base = "\(ownerName)（待客中）"
-        } else if ownerName.isEmpty || ownerName == petName {
-            base = petName
         } else {
-            base = "\(ownerName)（\(petName)）"
+            base = ownerName.isEmpty ? "小伙伴" : ownerName
         }
         switch door {
         case .open:  return base

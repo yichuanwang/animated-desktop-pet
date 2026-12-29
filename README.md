@@ -4,7 +4,7 @@
 
 **一只陪你办公的原生 macOS 动画桌宠**
 
-内置 **🐶 贝果**、**🐱 猪咪**、**🐷 小猪帽猪咪**，支持在桌面自由走动、趴窗口、自动踩上 Dock 栏，还能串门去朋友电脑上玩。
+内置 **🐱 猪咪**、**🐶 贝果**、**🐶 松鼠**，支持在桌面自由走动、趴窗口、自动踩上 Dock 栏，还能串门去朋友电脑上玩。
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white)](https://github.com/yichuanwang/animated-desktop-pet/releases)
 [![Release](https://img.shields.io/badge/Download-v1.4.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/latest)
@@ -12,16 +12,16 @@
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="Sources/PawMate/Resources/Pets/bagel/Sprites/idle.png" width="150" alt="贝果" />
-      <br /><sub>🐶 贝果</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="Sources/PawMate/Resources/Pets/zhumi/Sprites/idle.png" width="150" alt="猪咪" />
+      <img src="Sources/PawMate/Resources/Pets/zhumi/Sprites/idle.png" width="140" alt="猪咪" />
       <br /><sub>🐱 猪咪</sub>
     </td>
     <td align="center" width="33%">
-      <img src="Sources/PawMate/Resources/Pets/zhumi-pighat/Sprites/idle.png" width="150" alt="猪咪小猪帽" />
-      <br /><sub>🐷 猪咪小猪帽</sub>
+      <img src="Sources/PawMate/Resources/Pets/bagel/Sprites/idle.png" width="140" alt="贝果" />
+      <br /><sub>🐶 贝果</sub>
+    </td>
+    <td align="center" width="33%">
+      <img src="Sources/PawMate/Resources/Pets/songshu/Sprites/idle.png" width="140" alt="松鼠" />
+      <br /><sub>🐶 松鼠</sub>
     </td>
   </tr>
 </table>
