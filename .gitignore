@@ -11,7 +11,7 @@ Build/
 
 # Large intermediate raw exports & temporary upload staging
 FlowRawVideos/
-FlowKeyframes_Treats/
+FlowKeyframes_*/
 VideoUploadRefs/UploadToFlow_*/
 PetPackWork/
 Scripts/generate_petpack/.cache/

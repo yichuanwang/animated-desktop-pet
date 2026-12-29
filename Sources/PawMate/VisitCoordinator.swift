@@ -178,6 +178,10 @@ final class VisitCoordinator: NSObject {
     }
 
     static let maxConcurrentVisitors = 2
+    /// Autonomous LAN visit cooldown (45–90 min) so pets drop by occasionally without spamming.
+    private static let autoVisitCooldownRange: ClosedRange<TimeInterval> = 2700...5400
+    /// Default LAN visit stay duration (2–3 min) so infrequent visits have enough time for rich social beats.
+    private static let visitorStayDurationRange: ClosedRange<TimeInterval> = 120...180
 
     private weak var residentEngine: PetEngine?
     private lazy var choreographer = SocialChoreographer(resident: residentEngine)
@@ -196,7 +200,7 @@ final class VisitCoordinator: NSObject {
     var hostAllowWindowPerching: Bool = true
 
     private var lastAutoVisitAt: Date = Date()
-    private var nextAutoVisitCooldown: TimeInterval = TimeInterval.random(in: 480...900)
+    private var nextAutoVisitCooldown: TimeInterval = TimeInterval.random(in: VisitCoordinator.autoVisitCooldownRange)
     private var isAskingKnockPermission = false
 
     var onStateChanged: (() -> Void)?
@@ -922,7 +926,7 @@ final class VisitCoordinator: NSObject {
     private func returnResidentHome(fromRight: Bool, toastText: String?) {
         guard let residentEngine else { return }
         lastAutoVisitAt = Date()
-        nextAutoVisitCooldown = TimeInterval.random(in: 480...900)
+        nextAutoVisitCooldown = TimeInterval.random(in: Self.autoVisitCooldownRange)
         residentEngine.beginWalkInFromVisit(
             fromRight: fromRight,
             bannerText: "🏠 回家啦~"
@@ -942,7 +946,7 @@ final class VisitCoordinator: NSObject {
         // Even when cooldown is ready, roll gently so visits feel spontaneous rather than clockwork
         guard Double.random(in: 0...1) < 0.30 else { return }
         lastAutoVisitAt = Date()
-        nextAutoVisitCooldown = TimeInterval.random(in: 480...900)
+        nextAutoVisitCooldown = TimeInterval.random(in: Self.autoVisitCooldownRange)
         if let target = openPeers.randomElement() {
             sendResidentToVisit(peer: target, manual: false)
         }
@@ -1169,7 +1173,7 @@ final class VisitCoordinator: NSObject {
         fromRight: Bool,
         stayDurationOverride: TimeInterval? = nil
     ) {
-        let stayDuration = stayDurationOverride ?? TimeInterval.random(in: 55...95)
+        let stayDuration = stayDurationOverride ?? TimeInterval.random(in: Self.visitorStayDurationRange)
         let targetDisplay = residentEngine?.currentDisplayID ?? (NSScreen.main ?? NSScreen.screens.first)?.displayID
         let visitorSize = profile.sizePreset.flatMap(PetSizePreset.init(rawValue:))
             ?? residentEngine?.sizePreset

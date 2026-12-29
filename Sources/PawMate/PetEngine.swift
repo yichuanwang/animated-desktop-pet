@@ -94,7 +94,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             duration: TimeInterval,
             recoilVx: CGFloat,
             hardImpact: Bool,
-            resumeWalkRemaining: TimeInterval
+            resumeWalkRemaining: TimeInterval,
+            afterTurnState: State? = nil
         )
         case perch(remaining: TimeInterval, phase: TimeInterval)
         case happy(remaining: TimeInterval)
@@ -1782,7 +1783,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 return dx >= 0 ? 1 : -1
             }
         }
-        return Bool.random() ? 1 : -1
+        // Keep current facing direction when both sides have open runway so seated idle -> walk/run
+        // never triggers an unnecessary 180° horizontal mirror flip (pet will naturally use 3D `turn.mov` at edges).
+        return facingRight ? 1 : -1
     }
 
     // MARK: - Spawn & Sizing
@@ -2431,21 +2434,57 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         case .jumpDownTakeoff(_, _, _, _, let dir, _):
             return dir > 0
         case .customAction(_, _, _, _, _, _, _, _, _, let faceInward, _, _) where faceInward:
-            // Face inward so props (tablet / ball / toy) stay cleanly away from screen edges
+            // Only flip inward when truly close to the edge the pet currently faces so props don't clip,
+            // avoiding unnecessary 180° mirror flips in the middle of the desktop!
             let b = horizontalMovementBounds(for: attachedSurface)
-            return (b.maxX - footCenter.x) >= (footCenter.x - b.minX)
+            let spaceRight = b.maxX - footCenter.x
+            let spaceLeft = footCenter.x - b.minX
+            let ahead = facingRight ? spaceRight : spaceLeft
+            if ahead < windowWidth * 0.28 {
+                return spaceRight >= spaceLeft
+            }
+            return nil
         default:
             return nil
         }
     }
 
-    private func bridgeEntryCrossfadeDuration() -> CFTimeInterval {
+    private func isClipPixelLockedToIdle(_ key: String?) -> Bool {
+        guard let key else { return false }
+        switch key {
+        case ClipSlot.idle.rawValue,
+             ClipSlot.land.rawValue, ClipSlot.landSoft.rawValue, ClipSlot.landHigh.rawValue, ClipSlot.landDive.rawValue,
+             ClipSlot.petted.rawValue,
+             ClipSlot.stepUp.rawValue, ClipSlot.stepDown.rawValue,
+             "sniff_greet", "paw_boop", "head_bunt", "cautious_watch":
+            return true
+        default:
+            return key == currentPack.manifest.treat.clip
+        }
+    }
+
+    private func bridgeEntryCrossfadeDuration(fromKey: String?, bridgeStartKey: String) -> CFTimeInterval {
+        let seamMatches = (fromKey == bridgeStartKey)
+            || (bridgeStartKey == ClipSlot.idle.rawValue && isClipPixelLockedToIdle(fromKey))
+        guard seamMatches else {
+            // Exiting a non-idle pose that lacks a dedicated `*_to_idle` bridge (e.g. standalone prop/groom clip):
+            // never hard-cut in 0.05s! Use a gentle solid cross-dissolve.
+            return 0.26
+        }
         switch state {
         case .transition, .turn:
             return 0.05
         default:
             return canvasView.isActiveLoopNearSeam(tolerance: 0.24) ? 0.05 : 0.15
         }
+    }
+
+    /// True when standing up from `idle` toward a locomotion target in the OPPOSITE horizontal direction
+    /// can cleanly execute `idle_to_walk (current facing) -> 3D turn.mov -> target` with zero mirror flash.
+    private func shouldStandUpThenTurn(bridgeName: String, currentDir: CGFloat, targetDir: CGFloat) -> Bool {
+        guard bridgeName == "idle_to_walk", targetDir != 0, targetDir != currentDir else { return false }
+        guard ClipStore.shared.url(for: .turn, packID: currentPackID) != nil else { return false }
+        return remainingDistanceAhead(direction: currentDir) >= 24 * sizeScale
     }
 
     private func enterState(_ desired: State, urgent: Bool = false) {
@@ -2502,7 +2541,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             } else if let w2i = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.idle.rawValue, packID: currentPackID),
                       let dur = ClipStore.shared.duration(named: w2i, packID: currentPackID) {
                 let m = transitionMotionParams(clipName: w2i, from: state, to: .idle(remaining: 0))
-                nextCrossfadeDuration = bridgeEntryCrossfadeDuration()
+                nextCrossfadeDuration = bridgeEntryCrossfadeDuration(fromKey: fromKey, bridgeStartKey: ClipSlot.walk.rawValue)
                 state = .transition(
                     clipName: w2i,
                     elapsed: 0,
@@ -2531,20 +2570,26 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
 
         let toKey = resolvedTarget.clipKey
-        let entryFade = bridgeEntryCrossfadeDuration()
 
         // 3a) Direct convention bridge `<from>_to_<to>.mov` (driven by embedded Root-Motion curve!)
         if let fk = fromKey, let tk = toKey,
            let bridgeName = ClipStore.shared.transitionClipName(from: fk, to: tk, packID: currentPackID),
            let dur = ClipStore.shared.duration(named: bridgeName, packID: currentPackID) {
-            // Only apply new facing direction when departing from the neutral seated `idle` hub (or locomotion-to-locomotion);
-            // never mirror-flip an asymmetric resting posture on frame 0 of its exit bridge!
-            if fk == ClipSlot.idle.rawValue || fromHub == .locomotion,
+            let curDir: CGFloat = facingRight ? 1.0 : -1.0
+            let wantDir: CGFloat = desiredFacingRight(for: resolvedTarget).map { $0 ? 1.0 : -1.0 } ?? curDir
+            let standThenTurn = (fk == ClipSlot.idle.rawValue) && shouldStandUpThenTurn(bridgeName: bridgeName, currentDir: curDir, targetDir: wantDir)
+            // Only apply new facing direction when departing from the neutral seated `idle` hub (or locomotion-to-locomotion)
+            // AND not deferring reversal to a real 3D `turn.mov` after standing up!
+            if !standThenTurn,
+               (fk == ClipSlot.idle.rawValue || fromHub == .locomotion),
                let f = desiredFacingRight(for: resolvedTarget) {
                 facingRight = f
             }
-            let m = transitionMotionParams(clipName: bridgeName, from: state, to: resolvedTarget)
-            nextCrossfadeDuration = entryFade
+            var m = transitionMotionParams(clipName: bridgeName, from: state, to: resolvedTarget)
+            if standThenTurn && m.direction != 0 {
+                m.direction = curDir
+            }
+            nextCrossfadeDuration = bridgeEntryCrossfadeDuration(fromKey: fk, bridgeStartKey: fk)
             state = .transition(
                 clipName: bridgeName,
                 elapsed: 0,
@@ -2564,7 +2609,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
            let dur = ClipStore.shared.duration(named: decelBridge, packID: currentPackID) {
             let curDir: CGFloat = facingRight ? 1.0 : -1.0
             let v0 = abs(currentSpeedX) > 10 ? abs(currentSpeedX) : runSpeed
-            nextCrossfadeDuration = entryFade
+            nextCrossfadeDuration = bridgeEntryCrossfadeDuration(fromKey: fk, bridgeStartKey: ClipSlot.run.rawValue)
             state = .transition(
                 clipName: decelBridge,
                 elapsed: 0,
@@ -2582,7 +2627,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
            let exitBridge = ClipStore.shared.transitionClipName(from: fk, to: ClipSlot.idle.rawValue, packID: currentPackID),
            let dur = ClipStore.shared.duration(named: exitBridge, packID: currentPackID) {
             let m = transitionMotionParams(clipName: exitBridge, from: state, to: .idle(remaining: 0))
-            nextCrossfadeDuration = entryFade
+            nextCrossfadeDuration = bridgeEntryCrossfadeDuration(fromKey: fk, bridgeStartKey: fk)
             state = .transition(
                 clipName: exitBridge,
                 elapsed: 0,
@@ -2616,9 +2661,17 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if let hop = firstHopTarget,
                let enterBridge = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: hop, packID: currentPackID),
                let dur = ClipStore.shared.duration(named: enterBridge, packID: currentPackID) {
-                if let f = desiredFacingRight(for: resolvedTarget) { facingRight = f }
-                let m = transitionMotionParams(clipName: enterBridge, from: state, to: resolvedTarget)
-                nextCrossfadeDuration = fromLanding ? 0.05 : entryFade
+                let curDir: CGFloat = facingRight ? 1.0 : -1.0
+                let wantDir: CGFloat = desiredFacingRight(for: resolvedTarget).map { $0 ? 1.0 : -1.0 } ?? curDir
+                let standThenTurn = shouldStandUpThenTurn(bridgeName: enterBridge, currentDir: curDir, targetDir: wantDir)
+                if !standThenTurn, let f = desiredFacingRight(for: resolvedTarget) {
+                    facingRight = f
+                }
+                var m = transitionMotionParams(clipName: enterBridge, from: state, to: resolvedTarget)
+                if standThenTurn && m.direction != 0 {
+                    m.direction = curDir
+                }
+                nextCrossfadeDuration = fromLanding ? 0.05 : bridgeEntryCrossfadeDuration(fromKey: fromKey, bridgeStartKey: ClipSlot.idle.rawValue)
                 state = .transition(
                     clipName: enterBridge,
                     elapsed: 0,
@@ -3110,7 +3163,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 )
             }
 
-        case .turn(let fromDir, let toDir, let turnElapsed, let turnDuration, _, let hardImpact, let resumeRem):
+        case .turn(let fromDir, let toDir, let turnElapsed, let turnDuration, _, let hardImpact, let resumeRem, let afterTurnState):
             energy = max(0.0, energy - (dt / 45.0) * drainMult)
             currentSpeedX = 0
             let nextElapsed = turnElapsed + dt
@@ -3129,7 +3182,25 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if reachedEnd {
                 facingRight = toDir > 0
                 nextCrossfadeDuration = 0.05
-                state = .walk(direction: toDir, remaining: resumeRem, phase: 0)
+                if let nextTarget = afterTurnState {
+                    if case .run = nextTarget,
+                       let w2r = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.run.rawValue, packID: currentPackID),
+                       let w2rDur = ClipStore.shared.duration(named: w2r, packID: currentPackID) {
+                        state = .transition(
+                            clipName: w2r,
+                            elapsed: 0,
+                            duration: min(7.5, max(0.35, w2rDur)),
+                            nextState: nextTarget,
+                            moveDirection: toDir,
+                            startSpeed: walkSpeed,
+                            endSpeed: runSpeed
+                        )
+                    } else {
+                        state = nextTarget
+                    }
+                } else {
+                    state = .walk(direction: toDir, remaining: resumeRem, phase: 0)
+                }
             } else {
                 state = .turn(
                     fromDirection: fromDir,
@@ -3138,7 +3209,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     duration: turnDuration,
                     recoilVx: 0,
                     hardImpact: hardImpact,
-                    resumeWalkRemaining: resumeRem
+                    resumeWalkRemaining: resumeRem,
+                    afterTurnState: afterTurnState
                 )
             }
 
@@ -3388,11 +3460,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                                 // Already decelerating into seated stop at screen edge — finish sitting cleanly!
                                 currentSpeedX = 0
                             } else {
+                                let preserveAfterTurn: State? = (locomotionMetrics(for: nextState)?.direction == newDir) ? nextState : nil
                                 beginWallBumpTurn(
                                     fromDirection: prevDir,
                                     toDirection: newDir,
                                     hardImpact: abs(currentSpeedX) > (walkSpeed + runSpeed) * 0.5,
-                                    resumeWalkRemaining: TimeInterval.random(in: 2.2...3.8)
+                                    resumeWalkRemaining: TimeInterval.random(in: 2.2...3.8),
+                                    afterTurnState: preserveAfterTurn
                                 )
                                 return
                             }
@@ -3512,6 +3586,25 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 // and if `nextState` needs one more bridge hop (e.g. `sleep_to_idle -> idle_to_walk -> walk_to_run`),
                 // chain it directly at the exact matching frame with zero mid-stride detours!
                 let arrivedKey = clipName.components(separatedBy: "_to_").last
+                let curDir: CGFloat = facingRight ? 1.0 : -1.0
+
+                // If we stood up via `idle_to_walk` in `curDir` while `nextState` heads in the OPPOSITE direction,
+                // execute a real seam-locked 3D `turn.mov` right at `walk` frame 0 instead of mirror-flashing!
+                if arrivedKey == ClipSlot.walk.rawValue,
+                   let toLoco = locomotionMetrics(for: nextState),
+                   toLoco.direction != curDir,
+                   ClipStore.shared.url(for: .turn, packID: currentPackID) != nil {
+                    beginWallBumpTurn(
+                        fromDirection: curDir,
+                        toDirection: toLoco.direction,
+                        hardImpact: false,
+                        resumeWalkRemaining: 3.0,
+                        seamLocked: true,
+                        afterTurnState: nextState
+                    )
+                    return
+                }
+
                 if let arrived = arrivedKey,
                    let tk = nextState.clipKey,
                    arrived != tk {
@@ -3539,13 +3632,16 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                                   ClipStore.shared.rootMotionCurve(named: bridge, packID: currentPackID) != nil {
                             // Braking out of walk (`run_to_walk -> walk_to_idle` or `idle_to_walk -> walk_to_idle`):
                             // preserve exact forward Root-Motion direction so paws stay 1:1 locked while stopping!
-                            nextMoveDir = (moveDir != 0) ? moveDir : (facingRight ? 1.0 : -1.0)
+                            nextMoveDir = (moveDir != 0) ? moveDir : curDir
                             nextV0 = abs(currentSpeedX) > 10 ? abs(currentSpeedX) : walkSpeed
                             nextV1 = 0
                         } else if let toLoco = locomotionMetrics(for: nextState) {
-                            facingRight = toLoco.direction > 0
+                            let standThenTurn = (arrived == ClipSlot.idle.rawValue)
+                                && shouldStandUpThenTurn(bridgeName: bridge, currentDir: curDir, targetDir: toLoco.direction)
+                            let bridgeDir = standThenTurn ? curDir : toLoco.direction
+                            facingRight = bridgeDir > 0
                             if ClipStore.shared.rootMotionCurve(named: bridge, packID: currentPackID) != nil {
-                                nextMoveDir = toLoco.direction
+                                nextMoveDir = bridgeDir
                             }
                         } else if arrived == ClipSlot.idle.rawValue, let f = desiredFacingRight(for: nextState) {
                             facingRight = f
@@ -3599,7 +3695,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     || nextKey == ClipSlot.petted.rawValue
                 ))
                 let isSoftTreatEntry = (arrivedKey == ClipSlot.idle.rawValue && nextKey == currentPack.manifest.treat.clip)
-                let isDirectShift = !startsPixelLockedFromIdle && !isSoftTreatEntry && ((nextKey == ClipSlot.ipad.rawValue) || (arrivedKey != nextKey && nextKey != nil))
+                let isDirectShift = !startsPixelLockedFromIdle && !isSoftTreatEntry && (arrivedKey != nextKey && nextKey != nil)
                 nextCrossfadeDuration = isSoftTreatEntry ? 0.14 : (isDirectShift ? 0.24 : 0.05)
                 state = nextState
                 completePendingSocialArrivalIfNeeded()
@@ -4250,7 +4346,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         toDirection: CGFloat,
         hardImpact: Bool,
         resumeWalkRemaining: TimeInterval,
-        seamLocked: Bool = false
+        seamLocked: Bool = false,
+        afterTurnState: State? = nil
     ) {
         currentSpeedX = 0
         if let clipDur = ClipStore.shared.duration(for: .turn, packID: currentPackID) {
@@ -4266,13 +4363,14 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 duration: min(4.0, max(0.45, clipDur)),
                 recoilVx: 0,
                 hardImpact: hardImpact,
-                resumeWalkRemaining: resumeWalkRemaining
+                resumeWalkRemaining: resumeWalkRemaining,
+                afterTurnState: afterTurnState
             )
         } else {
             // Clean fallback for skins without a dedicated `turn.mov` (e.g. pigHat sprites)
             facingRight = toDirection > 0
             nextCrossfadeDuration = 0.14
-            state = .walk(direction: toDirection, remaining: resumeWalkRemaining, phase: 0)
+            state = afterTurnState ?? .walk(direction: toDirection, remaining: resumeWalkRemaining, phase: 0)
         }
     }
 

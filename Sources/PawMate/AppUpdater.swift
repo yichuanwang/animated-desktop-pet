@@ -189,11 +189,11 @@ final class AppUpdater: NSObject {
 
     var currentVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.5"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.6"
     }
 
     var currentVersion: SemVer {
-        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.5")!
+        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.6")!
     }
 
     var appDisplayName: String {

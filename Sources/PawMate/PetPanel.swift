@@ -561,8 +561,8 @@ final class PetCanvasView: NSView {
                     DispatchQueue.main.async { commitOnce() }
                 }
             }
-            // Safety ceiling so a clip can never stall waiting for KVO
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+            // Safety ceiling (1.2s) so heavy cold-decoded 60fps alpha clips never flash blank while still avoiding stalls
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.20) {
                 commitOnce()
             }
         }
@@ -742,7 +742,10 @@ final class PetCanvasView: NSView {
         updateMediaPositionAndTransform(metrics: m, incomingURL: resolvedVideoURL)
 
         let airborneShrink = max(0.70, 1.0 - max(0, offsetY) / (48.0 * sizeScale))
-        let shW = m.width * pose.shadowWidthRatio * scaleX * airborneShrink
+        // Clamp video normalization counter-scale (e.g. 1.38x zoom-out compensation) so the ground shadow
+        // doesn't artificially bloom and shrink while the pet's actual on-screen body size stays constant.
+        let shadowScaleX = (resolvedVideoURL != nil) ? max(0.86, min(1.08, scaleX)) : scaleX
+        let shW = m.width * pose.shadowWidthRatio * shadowScaleX * airborneShrink
         let shH = max(8, m.height * 0.11 * airborneShrink)
         shadowLayer.frame = CGRect(
             x: (bounds.width - shW) * 0.5,
