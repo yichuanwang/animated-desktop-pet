@@ -12,7 +12,7 @@ BUILD_DIR="$PROJECT_DIR/Build"
 UNIVERSAL=0
 GUEST_ONLY=0
 MAKE_DMG=0
-VERSION="1.6.4"
+VERSION="1.6.5"
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --universal)

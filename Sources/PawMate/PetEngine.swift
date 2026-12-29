@@ -414,6 +414,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         isOnDesktopFloor || isSleepingOnFloor
     }
 
+    /// True when a silent background app update can safely relaunch without interrupting a drag, jump, or active away visit.
+    var isSafeForAutoRelaunch: Bool {
+        !isBusyAirborne && !isAwayVisiting
+    }
+
     var allowWindowPerching: Bool = true {
         didSet {
             tracker.refresh(includeAppWindows: effectiveAllowWindowPerching)
@@ -5096,7 +5101,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         if isVisitor {
             return onVisitorRequestContextMenu?() ?? NSMenu()
         }
-        return menuProvider?.buildActionMenu() ?? NSMenu()
+        return menuProvider?.buildPetContextMenu() ?? NSMenu()
     }
 
     private func registerSleepNotifications() {

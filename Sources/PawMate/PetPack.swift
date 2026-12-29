@@ -28,14 +28,14 @@ enum PetSpecies: String, Codable, CaseIterable {
         switch self {
         case .cat:
             return PetPackManifest.TreatConfig(
-                label: "🐟 喂条小鱼干",
+                label: "喂条小鱼干",
                 clip: "eat_fish",
                 banner: "🐟 小鱼干真香~",
                 ownerFeedbackTemplate: "🐟 {actor} 给你的{pet}喂了条小鱼干"
             )
         case .dog:
             return PetPackManifest.TreatConfig(
-                label: "🦴 喂根肉骨头",
+                label: "喂根肉骨头",
                 clip: "eat_bone",
                 banner: "🦴 肉骨头真香~",
                 ownerFeedbackTemplate: "🦴 {actor} 给你的{pet}喂了根肉骨头"
@@ -226,25 +226,25 @@ struct PetPackManifest: Codable {
             var tablet: String
 
             static let `default` = ActionLabels(
-                speak: "🗣️ 叫一声",
-                perch: "🪟 趴窗口",
-                walk: "🐾 散步",
-                run: "💨 跑酷",
-                nap: "😴 打盹",
-                groom: "🛁 理毛",
-                belly: "💗 翻肚皮",
-                tablet: "📱 刷平板"
+                speak: "叫一声",
+                perch: "趴窗口",
+                walk: "散步",
+                run: "跑酷",
+                nap: "打盹",
+                groom: "理毛",
+                belly: "翻肚皮",
+                tablet: "刷平板"
             )
 
             init(
-                speak: String = "🗣️ 叫一声",
-                perch: String = "🪟 趴窗口",
-                walk: String = "🐾 散步",
-                run: String = "💨 跑酷",
-                nap: String = "😴 打盹",
-                groom: String = "🛁 理毛",
-                belly: String = "💗 翻肚皮",
-                tablet: String = "📱 刷平板"
+                speak: String = "叫一声",
+                perch: String = "趴窗口",
+                walk: String = "散步",
+                run: String = "跑酷",
+                nap: String = "打盹",
+                groom: String = "理毛",
+                belly: String = "翻肚皮",
+                tablet: String = "刷平板"
             ) {
                 self.speak = speak
                 self.perch = perch

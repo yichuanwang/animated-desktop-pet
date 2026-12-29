@@ -10,11 +10,11 @@
       "汪汪♡"
     ],
     "actions": {
-      "speak": "🗣️ 嗷呜一声",
-      "perch": "🪟 趴窗口",
-      "walk": "🐾 遛弯",
-      "run": "💨 撒欢跑",
-      "nap": "😴 趴着打盹",
+      "speak": "嗷呜一声",
+      "perch": "趴窗口",
+      "walk": "遛弯",
+      "run": "撒欢跑",
+      "nap": "趴着打盹",
       "groom": "🐶 吐舌摇尾",
       "belly": "🤸 邀请玩耍",
       "tablet": "🎾 玩网球"
@@ -29,7 +29,7 @@
     "voiceFile": "howl.m4a"
   },
   "treat": {
-    "label": "🦴 喂根肉骨头",
+    "label": "喂根肉骨头",
     "clip": "eat_bone",
     "banner": "🦴 肉骨头真香~",
     "ownerFeedbackTemplate": "🦴 {actor} 给你的{pet}喂了根肉骨头"
@@ -116,7 +116,7 @@
   "customActions": [
     {
       "id": "pant_wag",
-      "title": "🐶 吐舌摇尾",
+      "title": "吐舌摇尾",
       "clip": "pant_wag",
       "hub": "seated",
       "loop": true,
@@ -135,7 +135,7 @@
     },
     {
       "id": "shake_paw",
-      "title": "🐾 坐下握手",
+      "title": "坐下握手",
       "clip": "shake_paw",
       "hub": "seated",
       "loop": false,
@@ -154,7 +154,7 @@
     },
     {
       "id": "play_bow",
-      "title": "🤸 邀请玩耍",
+      "title": "邀请玩耍",
       "clip": "play_bow",
       "hub": "seated",
       "loop": false,
@@ -173,7 +173,7 @@
     },
     {
       "id": "howl",
-      "title": "🐺 仰天嗷呜",
+      "title": "仰天嗷呜",
       "clip": "howl",
       "hub": "seated",
       "loop": false,

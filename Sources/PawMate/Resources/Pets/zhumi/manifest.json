@@ -10,11 +10,11 @@
     "statusBarEmoji": "🐱",
     "voiceBubbles": ["喵~", "喵♡", "咪~"],
     "actions": {
-      "speak": "🗣️ 喵一声",
-      "perch": "🪟 趴窗口",
-      "walk": "🐾 散步",
-      "run": "💨 跑酷",
-      "nap": "😴 打盹",
+      "speak": "喵一声",
+      "perch": "趴窗口",
+      "walk": "散步",
+      "run": "跑酷",
+      "nap": "打盹",
       "groom": "🛁 理毛",
       "belly": "💗 翻肚皮",
       "tablet": "📱 刷平板"
@@ -26,7 +26,7 @@
     "pitchRange": [0.96, 1.05]
   },
   "treat": {
-    "label": "🐟 喂条小鱼干",
+    "label": "喂条小鱼干",
     "clip": "eat_fish",
     "banner": "🐟 小鱼干真香~",
     "ownerFeedbackTemplate": "🐟 {actor} 给你的{pet}喂了条小鱼干"
@@ -34,7 +34,7 @@
   "customActions": [
     {
       "id": "groom",
-      "title": "🛁 理毛",
+      "title": "理毛",
       "clip": "groom",
       "hub": "seated",
       "loop": true,
@@ -54,7 +54,7 @@
     },
     {
       "id": "belly",
-      "title": "💗 翻肚皮",
+      "title": "翻肚皮",
       "clip": "belly",
       "hub": "lying",
       "loop": true,
@@ -69,7 +69,7 @@
     },
     {
       "id": "ipad",
-      "title": "📱 刷平板",
+      "title": "刷平板",
       "clip": "ipad",
       "hub": "seated",
       "loop": true,
@@ -85,7 +85,7 @@
     },
     {
       "id": "pighat",
-      "title": "🐷 戴小猪帽",
+      "title": "戴小猪帽",
       "clip": "pighat",
       "hub": "seated",
       "loop": true,

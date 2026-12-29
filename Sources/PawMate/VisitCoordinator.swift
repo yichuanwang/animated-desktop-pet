@@ -1323,14 +1323,14 @@ final class VisitCoordinator: NSObject {
         menu.addItem(header)
         menu.addItem(.separator())
 
-        let petItem = NSMenuItem(title: "💗 摸摸头", action: #selector(menuPetVisitor(_:)), keyEquivalent: "")
+        let petItem = NSMenuItem(title: "摸摸头", action: #selector(menuPetVisitor(_:)), keyEquivalent: "")
         petItem.target = self
         petItem.representedObject = session.id
         menu.addItem(petItem)
 
         let feedLabel = session.visitorEngine?.currentPack.manifest.treat.label
             ?? session.profile?.treatLabel
-            ?? "🐟 喂零食"
+            ?? "喂零食"
         let feedItem = NSMenuItem(title: feedLabel, action: #selector(menuFeedVisitor(_:)), keyEquivalent: "")
         feedItem.target = self
         feedItem.representedObject = session.id
@@ -1338,7 +1338,7 @@ final class VisitCoordinator: NSObject {
 
         menu.addItem(.separator())
 
-        let homeItem = NSMenuItem(title: "🏠 送它回家", action: #selector(menuSendVisitorHome(_:)), keyEquivalent: "")
+        let homeItem = NSMenuItem(title: "送它回家", action: #selector(menuSendVisitorHome(_:)), keyEquivalent: "")
         homeItem.target = self
         homeItem.representedObject = session.id
         menu.addItem(homeItem)

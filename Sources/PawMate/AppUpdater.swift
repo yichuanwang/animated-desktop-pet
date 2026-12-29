@@ -22,7 +22,7 @@ final class AppUpdater: NSObject {
     private static let skippedVersionKey = "PawMateUpdaterSkippedVersion"
     private static let autoCheckKey = "PawMateUpdaterAutoCheckEnabled"
     private static let customMirrorKey = "PawMateUpdateMirrorBaseURL"
-    private static let autoCheckInterval: TimeInterval = 6 * 3600
+    private static let autoCheckInterval: TimeInterval = 24 * 3600
 
     struct SemVer: Comparable, CustomStringConvertible {
         let major: Int
@@ -135,6 +135,7 @@ final class AppUpdater: NSObject {
         case available(UpdateCandidate)
         case downloading(UpdateCandidate, progress: Double)
         case installing(UpdateCandidate, stage: String)
+        case readyToInstall(UpdateCandidate, extractedApp: URL, workDir: URL)
     }
 
     private(set) var state: State = .idle {
@@ -147,12 +148,16 @@ final class AppUpdater: NSObject {
 
     var onStateChanged: (() -> Void)?
     var onToast: ((String, TimeInterval) -> Void)?
+    /// Optional predicate returning `true` when it is safe to silently swap & relaunch without interrupting
+    /// an active drag, airborne animation, or live pet visit.
+    var canSilentlyRelaunchNow: (() -> Bool)?
 
     private var isGuestOnlyMode: Bool = false
     private var activeDownloader: ParallelDownloadCoordinator?
     private var activeCandidate: UpdateCandidate?
     private var activeWorkDir: URL?
     private var updateWindow: SoftwareUpdateWindow?
+    private var periodicCheckTimer: Timer?
     private var hasScheduledAutoCheck = false
     private var preferredRawHostIndex: Int = 0
     private let hostPreferenceLock = NSLock()
@@ -184,11 +189,11 @@ final class AppUpdater: NSObject {
 
     var currentVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.4"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.5"
     }
 
     var currentVersion: SemVer {
-        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.4")!
+        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.5")!
     }
 
     var appDisplayName: String {
@@ -206,6 +211,17 @@ final class AppUpdater: NSObject {
         }
         set {
             UserDefaults.standard.set(newValue, forKey: Self.autoCheckKey)
+            if newValue {
+                ensurePeriodicTimerRunning()
+                let now = Date().timeIntervalSince1970
+                let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
+                if now - last >= Self.autoCheckInterval {
+                    checkForUpdates(userInitiated: false)
+                }
+            } else {
+                periodicCheckTimer?.invalidate()
+                periodicCheckTimer = nil
+            }
             onStateChanged?()
         }
     }
@@ -227,6 +243,8 @@ final class AppUpdater: NSObject {
             return "正在下载更新（\(pct)%）…"
         case .installing:
             return "正在安装更新…"
+        case .readyToInstall(let c, _, _):
+            return "重启并更新到 \(c.version)"
         }
     }
 
@@ -237,12 +255,23 @@ final class AppUpdater: NSObject {
         hasScheduledAutoCheck = true
         guard autoCheckEnabled else { return }
 
+        ensurePeriodicTimerRunning()
+
         let now = Date().timeIntervalSince1970
         let last = UserDefaults.standard.double(forKey: Self.lastCheckKey)
         guard now - last >= Self.autoCheckInterval else { return }
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 8.0) { [weak self] in
-            self?.checkForUpdates(userInitiated: false)
+            guard let self, self.autoCheckEnabled else { return }
+            self.checkForUpdates(userInitiated: false)
+        }
+    }
+
+    private func ensurePeriodicTimerRunning() {
+        guard periodicCheckTimer == nil else { return }
+        periodicCheckTimer = Timer.scheduledTimer(withTimeInterval: Self.autoCheckInterval, repeats: true) { [weak self] _ in
+            guard let self, self.autoCheckEnabled else { return }
+            self.checkForUpdates(userInitiated: false)
         }
     }
 
@@ -250,6 +279,8 @@ final class AppUpdater: NSObject {
         switch state {
         case .downloading, .installing:
             updateWindow?.bringToFront()
+        case .readyToInstall(let candidate, let extractedApp, let workDir):
+            applyVerifiedUpdate(extractedApp: extractedApp, candidate: candidate, workDir: workDir)
         case .available(let candidate):
             presentUpdateAvailableDialog(for: candidate)
         case .checking:
@@ -259,10 +290,49 @@ final class AppUpdater: NSObject {
         }
     }
 
+    /// If a silent background update was already verified and staged (e.g. deferred during an active visit),
+    /// apply it cleanly on normal app quit without relaunching.
+    func applyStagedUpdateOnQuitIfPossible() {
+        guard case .readyToInstall(_, let extractedApp, let workDir) = state else { return }
+        let runningBundle = Bundle.main.bundleURL
+        guard runningBundle.pathExtension.lowercased() == "app" else { return }
+        let targetApp = Self.resolveInstallTarget(
+            runningBundle: runningBundle,
+            expectedAppName: expectedAppBundleName
+        )
+        let targetParent = targetApp.deletingLastPathComponent()
+        let fm = FileManager.default
+        let canWriteDirectly = fm.isWritableFile(atPath: targetParent.path)
+            && (!fm.fileExists(atPath: targetApp.path) || fm.isWritableFile(atPath: targetApp.path))
+        guard canWriteDirectly else { return }
+        if let scriptURL = try? Self.writeSwapScript(
+            workDir: workDir,
+            oldPID: ProcessInfo.processInfo.processIdentifier,
+            newApp: extractedApp,
+            targetApp: targetApp,
+            waitForOldPID: true,
+            relaunch: false
+        ) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+            proc.arguments = [scriptURL.path]
+            proc.standardInput = FileHandle.nullDevice
+            proc.standardOutput = FileHandle.nullDevice
+            proc.standardError = FileHandle.nullDevice
+            try? proc.run()
+            state = .idle
+        }
+    }
+
     func checkForUpdates(userInitiated: Bool) {
         switch state {
         case .checking, .downloading, .installing:
             if userInitiated { updateWindow?.bringToFront() }
+            return
+        case .readyToInstall(let candidate, let extractedApp, let workDir):
+            if userInitiated {
+                applyVerifiedUpdate(extractedApp: extractedApp, candidate: candidate, workDir: workDir)
+            }
             return
         case .idle, .available:
             break
@@ -519,8 +589,85 @@ final class AppUpdater: NSObject {
             presentUpdateAvailableDialog(for: candidate)
         } else {
             let skipped = UserDefaults.standard.string(forKey: Self.skippedVersionKey)
-            if skipped != candidate.version.description {
+            guard skipped != candidate.version.description else { return }
+            if autoCheckEnabled && Bundle.main.bundleURL.pathExtension.lowercased() == "app" {
+                startSilentAutoDownload(for: candidate)
+            } else {
                 onToast?("发现新版本 \(candidate.version)，点击菜单栏即可更新", 4.5)
+            }
+        }
+    }
+
+    /// Runs a quiet background delta download + verification when `自动更新` is enabled.
+    /// Automatically swaps & relaunches when idle and writable without admin prompt; otherwise stages
+    /// the verified bundle for one-click / on-quit installation (`重启并更新到 x.x.x`).
+    private func startSilentAutoDownload(for candidate: UpdateCandidate) {
+        guard activeDownloader == nil else { return }
+        let workDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("PawMateAutoUpdate-\(UUID().uuidString)", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: workDir, withIntermediateDirectories: true)
+        } catch {
+            return
+        }
+
+        let coordinator = ParallelDownloadCoordinator(userAgent: "PawMate/\(currentVersion)")
+        activeDownloader = coordinator
+        activeCandidate = candidate
+        activeWorkDir = workDir
+
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self else { return }
+            let localBundleURL = Bundle.main.bundleURL
+            var verifiedApp: URL?
+
+            if let plan = candidate.deltaPlan {
+                verifiedApp = try? self.executeDeltaUpdateSync(
+                    candidate: candidate,
+                    plan: plan,
+                    localBundleURL: localBundleURL,
+                    workDir: workDir,
+                    coordinator: coordinator,
+                    silent: true
+                )
+            }
+            if verifiedApp == nil && !coordinator.isCancelled {
+                verifiedApp = try? self.executeFullParallelUpdateSync(
+                    candidate: candidate,
+                    workDir: workDir,
+                    coordinator: coordinator,
+                    silent: true
+                )
+            }
+
+            DispatchQueue.main.async {
+                self.activeDownloader = nil
+                self.activeCandidate = nil
+                self.activeWorkDir = nil
+                guard !coordinator.isCancelled, let appURL = verifiedApp else {
+                    try? FileManager.default.removeItem(at: workDir)
+                    self.state = .available(candidate)
+                    return
+                }
+
+                let targetApp = Self.resolveInstallTarget(
+                    runningBundle: localBundleURL,
+                    expectedAppName: self.expectedAppBundleName
+                )
+                let targetParent = targetApp.deletingLastPathComponent()
+                let fm = FileManager.default
+                let canWriteDirectly = fm.isWritableFile(atPath: targetParent.path)
+                    && (!fm.fileExists(atPath: targetApp.path) || fm.isWritableFile(atPath: targetApp.path))
+                let safeNow = self.canSilentlyRelaunchNow?() ?? false
+
+                if canWriteDirectly && safeNow {
+                    NSLog("[AppUpdater] Silent auto-update ready & idle -> applying v\(candidate.version) automatically")
+                    self.applyVerifiedUpdate(extractedApp: appURL, candidate: candidate, workDir: workDir)
+                } else {
+                    NSLog("[AppUpdater] Silent auto-update staged for restart (writable=\(canWriteDirectly), safeNow=\(safeNow))")
+                    self.state = .readyToInstall(candidate, extractedApp: appURL, workDir: workDir)
+                    self.onToast?("新版本 \(candidate.version) 已下载就绪，点击菜单栏即可重启更新", 4.5)
+                }
             }
         }
     }
@@ -822,7 +969,8 @@ final class AppUpdater: NSObject {
         plan: DeltaPlan,
         localBundleURL: URL,
         workDir: URL,
-        coordinator: ParallelDownloadCoordinator
+        coordinator: ParallelDownloadCoordinator,
+        silent: Bool = false
     ) throws -> URL {
         let totalBytes = max(1, plan.totalDownloadBytes)
         let startedAt = CFAbsoluteTimeGetCurrent()
@@ -831,7 +979,7 @@ final class AppUpdater: NSObject {
         var lastUIUpdate: CFAbsoluteTime = 0
 
         let reportDeltaBytes: (Int64) -> Void = { [weak self] delta in
-            guard let self else { return }
+            guard let self, !silent else { return }
             byteLock.lock()
             downloadedTotal += delta
             let snap = min(totalBytes, downloadedTotal)
@@ -880,7 +1028,7 @@ final class AppUpdater: NSObject {
         guard !coordinator.isCancelled else { throw UpdaterError.cancelled }
 
         // 3. Extract core bundle & assemble full `.app` by cloning unchanged local resources + moving changed files
-        updateInstallStage(candidate, stage: "正在准备安装…")
+        if !silent { updateInstallStage(candidate, stage: "正在准备安装…") }
         let assembleRoot = workDir.appendingPathComponent("assembled", isDirectory: true)
         try FileManager.default.createDirectory(at: assembleRoot, withIntermediateDirectories: true)
         let assembledApp = try Self.extractAppBundle(
@@ -910,7 +1058,7 @@ final class AppUpdater: NSObject {
         }
 
         // 4. Cryptographically verify the assembled bundle's sealed macOS code signature!
-        updateInstallStage(candidate, stage: "正在安装更新…")
+        if !silent { updateInstallStage(candidate, stage: "正在安装更新…") }
         try Self.validateExtractedApp(
             at: assembledApp,
             expectedBundleID: Bundle.main.bundleIdentifier,
@@ -1015,7 +1163,8 @@ final class AppUpdater: NSObject {
     private func executeFullParallelUpdateSync(
         candidate: UpdateCandidate,
         workDir: URL,
-        coordinator: ParallelDownloadCoordinator
+        coordinator: ParallelDownloadCoordinator,
+        silent: Bool = false
     ) throws -> URL {
         let totalBytes = max(1, candidate.packageAsset.size)
         let startedAt = CFAbsoluteTimeGetCurrent()
@@ -1032,7 +1181,7 @@ final class AppUpdater: NSObject {
             destinationURL: packageURL,
             concurrency: 10,
             onBytesDelta: { [weak self] delta in
-                guard let self else { return }
+                guard let self, !silent else { return }
                 byteLock.lock()
                 downloadedTotal += delta
                 let snap = min(totalBytes, downloadedTotal)
@@ -1051,7 +1200,7 @@ final class AppUpdater: NSObject {
 
         // 1. Optional SHA-256 verification against SHA256SUMS.txt
         if let checksumAsset = candidate.checksumAsset {
-            updateInstallStage(candidate, stage: "正在准备安装…")
+            if !silent { updateInstallStage(candidate, stage: "正在准备安装…") }
             let sumURLs = releaseAssetCandidateURLs(asset: checksumAsset, tagName: candidate.tagName)
             let sumsData = try fetchSmallDataSync(urls: sumURLs)
             if let sumsText = String(data: sumsData, encoding: .utf8),
@@ -1065,7 +1214,7 @@ final class AppUpdater: NSObject {
         }
 
         // 2. Extract `.app` from `.zip` or `.dmg`
-        updateInstallStage(candidate, stage: "正在准备安装…")
+        if !silent { updateInstallStage(candidate, stage: "正在准备安装…") }
         let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
         let extractedApp = try Self.extractAppBundle(
@@ -1075,7 +1224,7 @@ final class AppUpdater: NSObject {
         )
 
         // 3. Verify Bundle ID, version, and code signature
-        updateInstallStage(candidate, stage: "正在安装更新…")
+        if !silent { updateInstallStage(candidate, stage: "正在安装更新…") }
         try Self.validateExtractedApp(
             at: extractedApp,
             expectedBundleID: Bundle.main.bundleIdentifier,

@@ -70,6 +70,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         AppUpdater.shared.onToast = { [weak self] msg, dur in
             self?.visitCoordinator?.showToast(msg, duration: dur)
         }
+        AppUpdater.shared.canSilentlyRelaunchNow = { [weak self] in
+            guard let self else { return false }
+            if !self.visitCoordinator.activeVisitors.isEmpty { return false }
+            if self.visitCoordinator.isResidentAway || self.visitCoordinator.isResidentKnocking { return false }
+            if let resident = self.engine, !resident.isSafeForAutoRelaunch { return false }
+            return true
+        }
         AppUpdater.shared.scheduleAutomaticCheckIfNeeded()
 
         if isGuestOnlyMode {
@@ -141,7 +148,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func rebuildStatusMenu() {
         updateStatusBarAppearance()
-        statusItem.menu = isGuestOnlyMode ? buildGuestOnlyMenu() : buildActionMenu()
+        statusItem.menu = isGuestOnlyMode ? buildGuestOnlyMenu() : buildStatusBarMenu()
     }
 
     private func buildGuestOnlyMenu() -> NSMenu {
@@ -150,15 +157,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let visitors = vc.activeVisitors
         if !vc.isEnabled {
-            let offItem = NSMenuItem(title: "⏸️ 串门接待已暂停", action: nil, keyEquivalent: "")
+            let offItem = NSMenuItem(title: "串门接待已暂停", action: nil, keyEquivalent: "")
             offItem.isEnabled = false
             menu.addItem(offItem)
         } else if visitors.isEmpty {
             let statusText: String
             switch vc.doorMode {
-            case .open:  statusText = "🐾 等待小伙伴宠物来串门（开门欢迎）"
-            case .knock: statusText = "🔔 等待小伙伴宠物来串门（需先敲门）"
-            case .dnd:   statusText = "🔕 勿扰中（暂不接待串门）"
+            case .open:  statusText = "等待小伙伴宠物来串门（开门欢迎）"
+            case .knock: statusText = "等待小伙伴宠物来串门（需先敲门）"
+            case .dnd:   statusText = "勿扰中（暂不接待串门）"
             }
             let waitItem = NSMenuItem(title: statusText, action: nil, keyEquivalent: "")
             waitItem.isEnabled = false
@@ -169,10 +176,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(header)
 
             for visitor in visitors {
-                let guestItem = NSMenuItem(title: "🐱 \(visitor.profile.badgeText)", action: nil, keyEquivalent: "")
+                let packEmoji = PetPackStore.shared.pack(id: visitor.profile.packID).manifest.ui.statusBarEmoji
+                let guestItem = NSMenuItem(title: "\(packEmoji) \(visitor.profile.badgeText)", action: nil, keyEquivalent: "")
                 let guestMenu = NSMenu()
 
-                let petAct = NSMenuItem(title: "💗 摸摸头", action: #selector(treatVisitorPet(_:)), keyEquivalent: "")
+                let petAct = NSMenuItem(title: "摸摸头", action: #selector(treatVisitorPet(_:)), keyEquivalent: "")
                 petAct.target = self
                 petAct.representedObject = visitor.sessionID
                 guestMenu.addItem(petAct)
@@ -186,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 guestMenu.addItem(.separator())
 
-                let homeAct = NSMenuItem(title: "🏠 送它回家", action: #selector(treatVisitorSendHome(_:)), keyEquivalent: "")
+                let homeAct = NSMenuItem(title: "送它回家", action: #selector(treatVisitorSendHome(_:)), keyEquivalent: "")
                 homeAct.target = self
                 homeAct.representedObject = visitor.sessionID
                 guestMenu.addItem(homeAct)
@@ -203,9 +211,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let copyTitle: String
         if let addr = addrs.shareableAddress {
             let prefix = addrs.isTailscalePreferred ? "Tailscale" : "局域网"
-            copyTitle = "📋 复制我的\(prefix)地址（\(addr)）"
+            copyTitle = "复制我的\(prefix)地址（\(addr)）"
         } else {
-            copyTitle = "📋 复制我的串门地址"
+            copyTitle = "复制我的串门地址"
         }
         let copyAddrItem = NSMenuItem(title: copyTitle, action: #selector(copyMyVisitAddress), keyEquivalent: "c")
         copyAddrItem.target = self
@@ -220,13 +228,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             item.state = vc.doorMode == mode ? .on : .off
             doorMenu.addItem(item)
         }
-        let doorRoot = NSMenuItem(title: "🚪 门锁模式（\(vc.doorMode.shortBadge)）", action: nil, keyEquivalent: "")
+        let doorRoot = NSMenuItem(title: "门锁模式（\(vc.doorMode.shortBadge)）", action: nil, keyEquivalent: "")
         doorRoot.submenu = doorMenu
         doorRoot.isEnabled = vc.isEnabled
         menu.addItem(doorRoot)
 
         let nameItem = NSMenuItem(
-            title: "🏷️ 我的称呼（\(vc.ownerName)）…",
+            title: "我的称呼（\(vc.ownerName)）…",
             action: #selector(editVisitIdentity),
             keyEquivalent: ""
         )
@@ -265,6 +273,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         menu.addItem(buildUpdateMenuItem())
+        menu.addItem(buildAutoUpdateToggleItem())
 
         let quitItem = NSMenuItem(title: "退出萌爪串门版", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -273,18 +282,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return menu
     }
 
-    func buildActionMenu() -> NSMenu {
+    /// Top menu bar menu: app controls, pet switcher, visiting management, preferences, updates & quit (NO pet interaction actions!).
+    private func buildStatusBarMenu() -> NSMenu {
         guard let engine else { return buildGuestOnlyMenu() }
         let menu = NSMenu()
         let manifest = engine.currentPack.manifest
-        let actions = manifest.ui.actions
         let caps = manifest.capabilities
 
         let toggleTitle: String
         if engine.isAwayVisiting {
-            toggleTitle = "🏠 叫它回家"
+            toggleTitle = "叫它回家"
         } else {
-            toggleTitle = engine.isHidden ? "\(manifest.ui.statusBarEmoji) 唤出" : "🙈 隐藏"
+            toggleTitle = engine.isHidden ? "唤出" : "隐藏"
         }
         let shortcut = GlobalHotKeyManager.shared.currentShortcut
         let toggleItem = NSMenuItem(
@@ -298,55 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         toggleItem.target = self
         menu.addItem(toggleItem)
 
-        menu.addItem(.separator())
-
-        // LAN Visiting submenu (discover peers, send pet to visit, recall, treat visitors, door policy)
-        if let visitMenuRoot = buildVisitSubmenu() {
-            menu.addItem(visitMenuRoot)
-            menu.addItem(.separator())
-        }
-
-        let speakItem = NSMenuItem(title: actions.speak, action: #selector(speakVoice), keyEquivalent: "t")
-        speakItem.target = self
-        menu.addItem(speakItem)
-
-        if caps.windowPerch {
-            let perchItem = NSMenuItem(title: actions.perch, action: #selector(perchOnFrontWindow), keyEquivalent: "p")
-            perchItem.target = self
-            menu.addItem(perchItem)
-        }
-
-        let walkItem = NSMenuItem(title: actions.walk, action: #selector(walkAround), keyEquivalent: "w")
-        walkItem.target = self
-        menu.addItem(walkItem)
-
-        let runItem = NSMenuItem(title: actions.run, action: #selector(runZoomies), keyEquivalent: "r")
-        runItem.target = self
-        menu.addItem(runItem)
-
-        let napItem = NSMenuItem(title: actions.nap, action: #selector(takeNap), keyEquivalent: "s")
-        napItem.target = self
-        menu.addItem(napItem)
-
-        // Dynamic species-specific custom actions declared in `manifest.customActions` (Cat vs Dog libraries!)
-        for custom in engine.availableCustomActions() {
-            let item = NSMenuItem(
-                title: custom.title,
-                action: #selector(triggerCustomAction(_:)),
-                keyEquivalent: custom.keyEquivalent ?? ""
-            )
-            item.target = self
-            item.representedObject = custom.id
-            menu.addItem(item)
-        }
-
-        if engine.hasTreatClip {
-            let treatItem = NSMenuItem(title: manifest.treat.label, action: #selector(feedResidentTreat), keyEquivalent: "f")
-            treatItem.target = self
-            menu.addItem(treatItem)
-        }
-
-        let summonItem = NSMenuItem(title: "🎯 回到中央", action: #selector(summonCenter), keyEquivalent: "c")
+        let summonItem = NSMenuItem(title: "回到中央", action: #selector(summonCenter), keyEquivalent: "c")
         summonItem.target = self
         menu.addItem(summonItem)
 
@@ -362,21 +323,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             packMenu.addItem(item)
         }
         packMenu.addItem(.separator())
-        let nextPackItem = NSMenuItem(title: "🔀 切换下一只", action: #selector(cycleNextPack), keyEquivalent: "h")
+        let nextPackItem = NSMenuItem(title: "切换下一只", action: #selector(cycleNextPack), keyEquivalent: "h")
         nextPackItem.target = self
         packMenu.addItem(nextPackItem)
 
-        let openPacksItem = NSMenuItem(title: "📂 打开宠物包目录…", action: #selector(openUserPetsFolder), keyEquivalent: "")
+        let openPacksItem = NSMenuItem(title: "打开宠物包目录…", action: #selector(openUserPetsFolder), keyEquivalent: "")
         openPacksItem.target = self
         packMenu.addItem(openPacksItem)
 
-        let reloadPacksItem = NSMenuItem(title: "🔄 重新加载宠物包", action: #selector(reloadPetPacks), keyEquivalent: "")
+        let reloadPacksItem = NSMenuItem(title: "重新加载宠物包", action: #selector(reloadPetPacks), keyEquivalent: "")
         reloadPacksItem.target = self
         packMenu.addItem(reloadPacksItem)
 
-        let packRoot = NSMenuItem(title: "🐾 切换宠物（\(manifest.shortName)）", action: nil, keyEquivalent: "")
+        let packRoot = NSMenuItem(title: "切换宠物（\(manifest.shortName)）", action: nil, keyEquivalent: "")
         packRoot.submenu = packMenu
         menu.addItem(packRoot)
+
+        // Full LAN / Tailscale visiting management submenu
+        if let visitMenuRoot = buildVisitSubmenu(includeSettings: true) {
+            menu.addItem(visitMenuRoot)
+        }
+
+        menu.addItem(.separator())
 
         let ghostToggle = NSMenuItem(title: "鼠标穿透", action: #selector(toggleAlwaysClickThrough), keyEquivalent: "")
         ghostToggle.target = self
@@ -417,10 +385,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
 
         menu.addItem(buildUpdateMenuItem())
+        menu.addItem(buildAutoUpdateToggleItem())
 
         let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
+
+        return menu
+    }
+
+    /// Right-click context menu on the desktop pet: ONLY direct pet interactions and visiting actions!
+    func buildPetContextMenu() -> NSMenu {
+        guard let engine else { return NSMenu() }
+        let menu = NSMenu()
+        let manifest = engine.currentPack.manifest
+        let actions = manifest.ui.actions
+        let caps = manifest.capabilities
+
+        if let vc = visitCoordinator, vc.canTriggerSocialBeat {
+            let interactItem = NSMenuItem(title: "来一段双宠互动", action: #selector(triggerDualPetInteraction), keyEquivalent: "")
+            interactItem.target = self
+            menu.addItem(interactItem)
+            menu.addItem(.separator())
+        }
+
+        let speakItem = NSMenuItem(title: actions.speak, action: #selector(speakVoice), keyEquivalent: "")
+        speakItem.target = self
+        menu.addItem(speakItem)
+
+        if engine.hasTreatClip {
+            let treatItem = NSMenuItem(title: manifest.treat.label, action: #selector(feedResidentTreat), keyEquivalent: "")
+            treatItem.target = self
+            menu.addItem(treatItem)
+        }
+
+        if caps.windowPerch {
+            let perchItem = NSMenuItem(title: actions.perch, action: #selector(perchOnFrontWindow), keyEquivalent: "")
+            perchItem.target = self
+            menu.addItem(perchItem)
+        }
+
+        let walkItem = NSMenuItem(title: actions.walk, action: #selector(walkAround), keyEquivalent: "")
+        walkItem.target = self
+        menu.addItem(walkItem)
+
+        let runItem = NSMenuItem(title: actions.run, action: #selector(runZoomies), keyEquivalent: "")
+        runItem.target = self
+        menu.addItem(runItem)
+
+        let napItem = NSMenuItem(title: actions.nap, action: #selector(takeNap), keyEquivalent: "")
+        napItem.target = self
+        menu.addItem(napItem)
+
+        // Species-specific custom actions (e.g. Songshu's army_crawl, Zhumi's pighat / ipad)
+        for custom in engine.availableCustomActions() {
+            let item = NSMenuItem(
+                title: custom.title,
+                action: #selector(triggerCustomAction(_:)),
+                keyEquivalent: ""
+            )
+            item.target = self
+            item.representedObject = custom.id
+            menu.addItem(item)
+        }
+
+        if let visitMenuRoot = buildVisitSubmenu(includeSettings: false) {
+            menu.addItem(.separator())
+            menu.addItem(visitMenuRoot)
+        }
 
         return menu
     }
@@ -546,31 +578,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     // MARK: - LAN / Tailscale Visiting Menu & Actions
 
-    private func buildVisitSubmenu() -> NSMenuItem? {
+    private func buildVisitSubmenu(includeSettings: Bool) -> NSMenuItem? {
         guard let vc = visitCoordinator else { return nil }
         let sub = NSMenu()
 
         let peers = vc.peers
         let directFriends = vc.directFriends
         let visitors = vc.activeVisitors
+        let baseLabel = includeSettings ? "联机串门" : "去串门"
         let rootTitle: String
         if let status = vc.outgoingStatusSummary {
-            rootTitle = "🏠 联机串门（\(status)）"
+            rootTitle = "\(baseLabel)（\(status)）"
         } else if !visitors.isEmpty {
-            rootTitle = "🏠 联机串门（\(visitors.count) 只来做客）"
+            rootTitle = "\(baseLabel)（\(visitors.count) 只来做客）"
         } else if vc.isEnabled && !peers.isEmpty {
-            rootTitle = "🏠 联机串门（\(peers.count) 位在线）"
+            rootTitle = "\(baseLabel)（\(peers.count) 位在线）"
         } else {
-            rootTitle = "🏠 联机串门"
+            rootTitle = baseLabel
         }
 
         // 1. Outgoing status & recall
         if let status = vc.outgoingStatusSummary {
-            let statusItem = NSMenuItem(title: "🐾 \(status)", action: nil, keyEquivalent: "")
+            let statusItem = NSMenuItem(title: status, action: nil, keyEquivalent: "")
             statusItem.isEnabled = false
             sub.addItem(statusItem)
 
-            let recallItem = NSMenuItem(title: "🏠 叫它回家", action: #selector(recallVisitingPet), keyEquivalent: "")
+            let recallItem = NSMenuItem(title: "叫它回家", action: #selector(recallVisitingPet), keyEquivalent: "")
             recallItem.target = self
             sub.addItem(recallItem)
             sub.addItem(.separator())
@@ -587,7 +620,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let guestItem = NSMenuItem(title: "\(packEmoji) \(visitor.profile.badgeText)", action: nil, keyEquivalent: "")
                 let guestMenu = NSMenu()
 
-                let petAct = NSMenuItem(title: "💗 摸摸头", action: #selector(treatVisitorPet(_:)), keyEquivalent: "")
+                let petAct = NSMenuItem(title: "摸摸头", action: #selector(treatVisitorPet(_:)), keyEquivalent: "")
                 petAct.target = self
                 petAct.representedObject = visitor.sessionID
                 guestMenu.addItem(petAct)
@@ -601,7 +634,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 guestMenu.addItem(.separator())
 
-                let homeAct = NSMenuItem(title: "🏠 送它回家", action: #selector(treatVisitorSendHome(_:)), keyEquivalent: "")
+                let homeAct = NSMenuItem(title: "送它回家", action: #selector(treatVisitorSendHome(_:)), keyEquivalent: "")
                 homeAct.target = self
                 homeAct.representedObject = visitor.sessionID
                 guestMenu.addItem(homeAct)
@@ -611,7 +644,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             if vc.canTriggerSocialBeat {
-                let interactItem = NSMenuItem(title: "🐾 来一段双宠互动", action: #selector(triggerDualPetInteraction), keyEquivalent: "")
+                let interactItem = NSMenuItem(title: "来一段双宠互动", action: #selector(triggerDualPetInteraction), keyEquivalent: "")
                 interactItem.target = self
                 sub.addItem(interactItem)
             }
@@ -636,12 +669,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     item.representedObject = pack.id
                     localMenu.addItem(item)
                 }
-                let localRoot = NSMenuItem(title: "🐾 喊另一只宠物来串门", action: nil, keyEquivalent: "")
+                let localRoot = NSMenuItem(title: "喊另一只宠物来串门", action: nil, keyEquivalent: "")
                 localRoot.submenu = localMenu
                 sub.addItem(localRoot)
             }
             if vc.hasLocalVisitor {
-                let dismissLocal = NSMenuItem(title: "👋 送本地串门宠回家", action: #selector(dismissLocalVisitors), keyEquivalent: "")
+                let dismissLocal = NSMenuItem(title: "送本地串门宠回家", action: #selector(dismissLocalVisitors), keyEquivalent: "")
                 dismissLocal.target = self
                 sub.addItem(dismissLocal)
             }
@@ -657,7 +690,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 for peer in peers {
                     let item = NSMenuItem(
-                        title: "🐾 去 \(peer.menuTitle) 家",
+                        title: "去 \(peer.menuTitle) 家",
                         action: #selector(visitPeer(_:)),
                         keyEquivalent: ""
                     )
@@ -676,7 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
                 for friend in directFriends {
                     let item = NSMenuItem(
-                        title: "🌐 去 \(friend.menuTitle) 家",
+                        title: "去 \(friend.menuTitle) 家",
                         action: #selector(visitDirectFriend(_:)),
                         keyEquivalent: ""
                     )
@@ -688,89 +721,101 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
 
             if peers.isEmpty && directFriends.isEmpty {
-                let emptyItem = NSMenuItem(title: "暂未发现同局域网小伙伴（可添加 Tailscale 直连）", action: nil, keyEquivalent: "")
+                let emptyItem = NSMenuItem(
+                    title: includeSettings ? "暂未发现同局域网小伙伴（可添加 Tailscale 直连）" : "暂未发现同局域网在线好友",
+                    action: nil,
+                    keyEquivalent: ""
+                )
                 emptyItem.isEnabled = false
                 sub.addItem(emptyItem)
             }
 
-            sub.addItem(.separator())
+            if includeSettings {
+                sub.addItem(.separator())
 
-            // Direct-connect management & local Tailscale address copy
-            let addDirectItem = NSMenuItem(
-                title: "➕ 添加直连好友 (Tailscale / IP)…",
-                action: #selector(addDirectFriend),
+                // Direct-connect management & local Tailscale address copy
+                let addDirectItem = NSMenuItem(
+                    title: "添加直连好友（Tailscale / IP）…",
+                    action: #selector(addDirectFriend),
+                    keyEquivalent: ""
+                )
+                addDirectItem.target = self
+                sub.addItem(addDirectItem)
+
+                let addrs = vc.localAddresses
+                let copyTitle: String
+                if let addr = addrs.shareableAddress {
+                    let prefix = addrs.isTailscalePreferred ? "Tailscale" : "局域网"
+                    copyTitle = "复制我的\(prefix)地址（\(addr)）"
+                } else {
+                    copyTitle = "复制我的串门地址"
+                }
+                let copyAddrItem = NSMenuItem(title: copyTitle, action: #selector(copyMyVisitAddress), keyEquivalent: "")
+                copyAddrItem.target = self
+                copyAddrItem.isEnabled = addrs.shareableAddressWithPort != nil
+                sub.addItem(copyAddrItem)
+
+                if !directFriends.isEmpty {
+                    let manageMenu = NSMenu()
+                    for friend in directFriends {
+                        let del = NSMenuItem(
+                            title: "删除 \(friend.menuTitle)",
+                            action: #selector(removeDirectFriend(_:)),
+                            keyEquivalent: ""
+                        )
+                        del.target = self
+                        del.representedObject = friend.id
+                        manageMenu.addItem(del)
+                    }
+                    let manageRoot = NSMenuItem(title: "管理直连好友", action: nil, keyEquivalent: "")
+                    manageRoot.submenu = manageMenu
+                    sub.addItem(manageRoot)
+                }
+
+                sub.addItem(.separator())
+            }
+        }
+
+        if includeSettings {
+            // 4. Settings: enable, auto-visit, door policy, identity
+            let enableItem = NSMenuItem(title: "开启联机串门", action: #selector(toggleVisitEnabled), keyEquivalent: "")
+            enableItem.target = self
+            enableItem.state = vc.isEnabled ? .on : .off
+            sub.addItem(enableItem)
+
+            let autoItem = NSMenuItem(title: "闲着自己去局域网串门", action: #selector(toggleAutoVisit), keyEquivalent: "")
+            autoItem.target = self
+            autoItem.state = vc.autoVisitEnabled ? .on : .off
+            autoItem.isEnabled = vc.isEnabled
+            sub.addItem(autoItem)
+
+            let doorMenu = NSMenu()
+            for mode in VisitDoorMode.allCases {
+                let item = NSMenuItem(title: mode.displayTitle, action: #selector(selectDoorMode(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = mode.rawValue
+                item.state = vc.doorMode == mode ? .on : .off
+                doorMenu.addItem(item)
+            }
+            let doorRoot = NSMenuItem(title: "门锁模式（\(vc.doorMode.shortBadge)）", action: nil, keyEquivalent: "")
+            doorRoot.submenu = doorMenu
+            doorRoot.isEnabled = vc.isEnabled
+            sub.addItem(doorRoot)
+
+            let profileBadge = vc.currentProfile().badgeText
+            let identityItem = NSMenuItem(
+                title: "名片设置（\(profileBadge)）…",
+                action: #selector(editVisitIdentity),
                 keyEquivalent: ""
             )
-            addDirectItem.target = self
-            sub.addItem(addDirectItem)
-
-            let addrs = vc.localAddresses
-            let copyTitle: String
-            if let addr = addrs.shareableAddress {
-                let prefix = addrs.isTailscalePreferred ? "Tailscale" : "局域网"
-                copyTitle = "📋 复制我的\(prefix)地址（\(addr)）"
-            } else {
-                copyTitle = "📋 复制我的串门地址"
-            }
-            let copyAddrItem = NSMenuItem(title: copyTitle, action: #selector(copyMyVisitAddress), keyEquivalent: "")
-            copyAddrItem.target = self
-            copyAddrItem.isEnabled = addrs.shareableAddressWithPort != nil
-            sub.addItem(copyAddrItem)
-
-            if !directFriends.isEmpty {
-                let manageMenu = NSMenu()
-                for friend in directFriends {
-                    let del = NSMenuItem(
-                        title: "🗑️ 删除 \(friend.menuTitle)",
-                        action: #selector(removeDirectFriend(_:)),
-                        keyEquivalent: ""
-                    )
-                    del.target = self
-                    del.representedObject = friend.id
-                    manageMenu.addItem(del)
-                }
-                let manageRoot = NSMenuItem(title: "管理直连好友", action: nil, keyEquivalent: "")
-                manageRoot.submenu = manageMenu
-                sub.addItem(manageRoot)
-            }
-
-            sub.addItem(.separator())
+            identityItem.target = self
+            sub.addItem(identityItem)
         }
 
-        // 4. Settings: enable, auto-visit, door policy, identity
-        let enableItem = NSMenuItem(title: "开启联机串门", action: #selector(toggleVisitEnabled), keyEquivalent: "")
-        enableItem.target = self
-        enableItem.state = vc.isEnabled ? .on : .off
-        sub.addItem(enableItem)
-
-        let autoItem = NSMenuItem(title: "闲着自己去局域网串门", action: #selector(toggleAutoVisit), keyEquivalent: "")
-        autoItem.target = self
-        autoItem.state = vc.autoVisitEnabled ? .on : .off
-        autoItem.isEnabled = vc.isEnabled
-        sub.addItem(autoItem)
-
-        let doorMenu = NSMenu()
-        for mode in VisitDoorMode.allCases {
-            let item = NSMenuItem(title: mode.displayTitle, action: #selector(selectDoorMode(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = mode.rawValue
-            item.state = vc.doorMode == mode ? .on : .off
-            doorMenu.addItem(item)
+        while sub.items.last?.isSeparatorItem == true {
+            sub.removeItem(at: sub.items.count - 1)
         }
-        let doorRoot = NSMenuItem(title: "🚪 门锁模式（\(vc.doorMode.shortBadge)）", action: nil, keyEquivalent: "")
-        doorRoot.submenu = doorMenu
-        doorRoot.isEnabled = vc.isEnabled
-        sub.addItem(doorRoot)
-
-        let profileBadge = vc.currentProfile().badgeText
-        let identityItem = NSMenuItem(
-            title: "🏷️ 名片设置（\(profileBadge)）…",
-            action: #selector(editVisitIdentity),
-            keyEquivalent: ""
-        )
-        identityItem.target = self
-        sub.addItem(identityItem)
-
+        guard !sub.items.isEmpty else { return nil }
         let root = NSMenuItem(title: rootTitle, action: nil, keyEquivalent: "")
         root.submenu = sub
         return root
@@ -864,11 +909,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return item
     }
 
+    private func buildAutoUpdateToggleItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: "自动更新",
+            action: #selector(toggleAutoUpdateAction),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.state = AppUpdater.shared.autoCheckEnabled ? .on : .off
+        return item
+    }
+
     @objc private func checkForUpdatesAction() {
         AppUpdater.shared.handleMenuAction()
     }
 
+    @objc private func toggleAutoUpdateAction() {
+        AppUpdater.shared.autoCheckEnabled.toggle()
+        rebuildStatusMenu()
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        AppUpdater.shared.applyStagedUpdateOnQuitIfPossible()
         visitCoordinator?.stop()
         engine?.stop()
     }
