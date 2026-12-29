@@ -184,11 +184,11 @@ final class AppUpdater: NSObject {
 
     var currentVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.1"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.2"
     }
 
     var currentVersion: SemVer {
-        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.1")!
+        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.2")!
     }
 
     var appDisplayName: String {
@@ -278,50 +278,138 @@ final class AppUpdater: NSObject {
         }()
         state = .checking
 
-        guard let apiURL = URL(string: "https://api.github.com/repos/\(githubRepo)/releases/latest") else {
-            state = previousCandidate.map(State.available) ?? .idle
-            return
-        }
-
-        var req = URLRequest(url: apiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 15)
-        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-        req.setValue("PawMate/\(currentVersion)", forHTTPHeaderField: "User-Agent")
-
-        URLSession.shared.dataTask(with: req) { [weak self] data, response, error in
+        // Primary discovery uses `https://github.com/<repo>/releases/latest` (HTTP 302 -> `/releases/tag/<tag>`),
+        // which has ZERO API rate limit (never hits GitHub REST API's 60 req/hr/IP HTTP 403 limit on shared Wi-Fi!).
+        // Optionally enriches release notes via `api.github.com` best-effort when quota is available.
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
-            DispatchQueue.main.async {
-                if let error {
-                    NSLog("[AppUpdater] Release check failed: \(error.localizedDescription)")
-                    self.state = previousCandidate.map(State.available) ?? .idle
-                    if userInitiated {
-                        self.presentCheckErrorAlert(detail: "无法连接 GitHub：\(error.localizedDescription)")
-                    }
-                    return
-                }
-
-                let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
-                guard statusCode == 200, let data else {
-                    NSLog("[AppUpdater] Unexpected GitHub API status: \(statusCode)")
-                    self.state = previousCandidate.map(State.available) ?? .idle
-                    if userInitiated {
-                        self.presentCheckErrorAlert(detail: "GitHub 返回状态码 \(statusCode)，请稍后再试。")
-                    }
-                    return
-                }
-
-                do {
-                    let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-                    UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
+            do {
+                let release = try self.discoverLatestReleaseSync()
+                UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: Self.lastCheckKey)
+                DispatchQueue.main.async {
                     self.handleFetchedRelease(release, userInitiated: userInitiated)
-                } catch {
-                    NSLog("[AppUpdater] JSON decode failed: \(error)")
+                }
+            } catch {
+                NSLog("[AppUpdater] Release check failed: \(error.localizedDescription)")
+                DispatchQueue.main.async {
                     self.state = previousCandidate.map(State.available) ?? .idle
                     if userInitiated {
-                        self.presentCheckErrorAlert(detail: "解析发布信息失败：\(error.localizedDescription)")
+                        self.presentCheckErrorAlert(detail: "无法检查更新：\(error.localizedDescription)")
                     }
                 }
             }
+        }
+    }
+
+    /// Rate-limit-free latest release discovery:
+    /// 1. Follows `GET https://github.com/<repo>/releases/latest` redirect (ZERO API quota, never 403!) -> `tagName`.
+    /// 2. If `tagName <= currentVersion`, returns immediately with zero further requests.
+    /// 3. If newer, best-effort fetches `api.github.com/repos/<repo>/releases/tags/<tag>` (4s timeout, ignored on 403)
+    ///    to get pretty release notes & exact full-zip sizes; otherwise constructs deterministic asset URLs directly!
+    private func discoverLatestReleaseSync() throws -> GitHubRelease {
+        if let tag = resolveLatestTagViaWebRedirectSync() {
+            let releasePageURL = URL(string: "https://github.com/\(githubRepo)/releases/tag/\(tag)")
+                ?? URL(string: "https://github.com/\(githubRepo)/releases/latest")!
+
+            // Short-circuit immediately when already up to date (zero API quota spent!)
+            if let remoteVer = SemVer(parsing: tag), remoteVer <= currentVersion {
+                return GitHubRelease(
+                    tagName: tag,
+                    name: tag,
+                    body: nil,
+                    htmlURL: releasePageURL,
+                    draft: false,
+                    prerelease: false,
+                    assets: []
+                )
+            }
+
+            // Best-effort enrich from GitHub REST API (silently skipped if office IP hit HTTP 403 rate limit!)
+            if let apiRelease = fetchReleaseFromGitHubAPISync(path: "tags/\(tag)", timeout: 4) {
+                return apiRelease
+            }
+
+            // Deterministic zero-API fallback: works 100% even under GitHub API 403 rate limiting!
+            let dlBase = "https://github.com/\(githubRepo)/releases/download/\(tag)"
+            let syntheticNames = [
+                "delta-manifest-\(tag).json",
+                "delta-core-PawMate-\(tag)-macOS-universal.zip",
+                "delta-core-PawMateGuest-\(tag)-macOS-universal.zip",
+                "PawMate-\(tag)-macOS-universal.zip",
+                "PawMateGuest-\(tag)-macOS-universal.zip",
+                "SHA256SUMS.txt"
+            ]
+            let assets: [GitHubAsset] = syntheticNames.compactMap { name in
+                guard let url = URL(string: "\(dlBase)/\(name)") else { return nil }
+                return GitHubAsset(name: name, browserDownloadURL: url, size: 0)
+            }
+            NSLog("[AppUpdater] Discovered \(tag) via rate-limit-free redirect (API skipped/403)")
+            return GitHubRelease(
+                tagName: tag,
+                name: "PawMate \(tag)",
+                body: nil,
+                htmlURL: releasePageURL,
+                draft: false,
+                prerelease: false,
+                assets: assets
+            )
+        }
+
+        // Secondary fallback: GitHub REST API directly if web redirect was unreachable
+        if let apiRelease = fetchReleaseFromGitHubAPISync(path: "latest", timeout: 12) {
+            return apiRelease
+        }
+        throw UpdaterError.networkError("无法连接 GitHub，请检查网络后重试。")
+    }
+
+    private func resolveLatestTagViaWebRedirectSync() -> String? {
+        guard let url = URL(string: "https://github.com/\(githubRepo)/releases/latest") else { return nil }
+        let delegate = NoRedirectDelegate()
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.timeoutIntervalForRequest = 12
+        cfg.httpAdditionalHeaders = ["User-Agent": "PawMate/\(currentVersion)"]
+        let session = URLSession(configuration: cfg, delegate: delegate, delegateQueue: nil)
+        defer { session.finishTasksAndInvalidate() }
+
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12)
+        req.httpMethod = "HEAD"
+
+        let sem = DispatchSemaphore(value: 0)
+        var resolvedTag: String?
+
+        session.dataTask(with: req) { _, response, _ in
+            if let http = response as? HTTPURLResponse {
+                let loc = http.value(forHTTPHeaderField: "Location") ?? http.url?.absoluteString ?? ""
+                if let range = loc.range(of: "/releases/tag/") {
+                    var tag = String(loc[range.upperBound...])
+                    if let qIdx = tag.firstIndex(of: "?") { tag = String(tag[..<qIdx]) }
+                    if let hIdx = tag.firstIndex(of: "#") { tag = String(tag[..<hIdx]) }
+                    tag = tag.trimmingCharacters(in: CharacterSet(charactersIn: "/ \t\r\n"))
+                    if !tag.isEmpty { resolvedTag = tag }
+                }
+            }
+            sem.signal()
         }.resume()
+        sem.wait()
+        return resolvedTag
+    }
+
+    private func fetchReleaseFromGitHubAPISync(path: String, timeout: TimeInterval) -> GitHubRelease? {
+        guard let apiURL = URL(string: "https://api.github.com/repos/\(githubRepo)/releases/\(path)") else { return nil }
+        var req = URLRequest(url: apiURL, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: timeout)
+        req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        req.setValue("PawMate/\(currentVersion)", forHTTPHeaderField: "User-Agent")
+
+        let sem = DispatchSemaphore(value: 0)
+        var decoded: GitHubRelease?
+        URLSession.shared.dataTask(with: req) { data, response, _ in
+            if let http = response as? HTTPURLResponse, http.statusCode == 200, let data {
+                decoded = try? JSONDecoder().decode(GitHubRelease.self, from: data)
+            }
+            sem.signal()
+        }.resume()
+        sem.wait()
+        return decoded
     }
 
     // MARK: - Release Parsing & Asset Matching
@@ -475,6 +563,12 @@ final class AppUpdater: NSObject {
             guard manifest.schemaVersion == 1, !manifest.files.isEmpty else { return nil }
 
             let expectedCoreSha = isGuestOnlyMode ? manifest.guestCoreSha256 : manifest.coreSha256
+            let actualCoreSize = coreAsset.size > 0 ? coreAsset.size : (isGuestOnlyMode ? manifest.guestCoreSize : manifest.coreSize)
+            let resolvedCoreAsset = GitHubAsset(
+                name: coreAsset.name,
+                browserDownloadURL: coreAsset.browserDownloadURL,
+                size: actualCoreSize
+            )
             let localResRoot = localBundleURL.appendingPathComponent("Contents/Resources", isDirectory: true)
             let fm = FileManager.default
 
@@ -501,17 +595,19 @@ final class AppUpdater: NSObject {
                 }
             }
 
-            let totalDownload = coreAsset.size + changedBytes
+            let totalDownload = actualCoreSize + changedBytes
+            let totalManifestBytes = actualCoreSize + reusedBytes + changedBytes
+            let baselineFullSize = candidate.packageAsset.size > 0 ? candidate.packageAsset.size : totalManifestBytes
             // Only use delta when it actually saves meaningful bandwidth (< 85% of full zip)
-            guard totalDownload < (candidate.packageAsset.size * 85) / 100 else {
-                NSLog("[AppUpdater] Delta size (\(totalDownload)) >= 85% of full zip; preferring full zip")
+            guard baselineFullSize > 0 && totalDownload < (baselineFullSize * 85) / 100 else {
+                NSLog("[AppUpdater] Delta size (\(totalDownload)) >= 85% of full zip (\(baselineFullSize)); preferring full zip")
                 return nil
             }
 
-            NSLog("[AppUpdater] Delta plan ready: core=\(coreAsset.size / 1024)KB, reused=\(reused.count)/\(manifest.files.count) (\(reusedBytes / (1024*1024))MB saved), changed=\(changed.count) (\(changedBytes / 1024)KB)")
+            NSLog("[AppUpdater] Delta plan ready: core=\(actualCoreSize / 1024)KB, reused=\(reused.count)/\(manifest.files.count) (\(reusedBytes / (1024*1024))MB saved), changed=\(changed.count) (\(changedBytes / 1024)KB)")
             return DeltaPlan(
                 manifest: manifest,
-                coreAsset: coreAsset,
+                coreAsset: resolvedCoreAsset,
                 coreSha256: expectedCoreSha,
                 reusedFiles: reused,
                 changedFiles: changed,
@@ -631,8 +727,12 @@ final class AppUpdater: NSObject {
                 dlMB, plan.reusedFiles.count, totalFiles, savedMB
             ))
         } else {
-            let sizeMB = Double(candidate.packageAsset.size) / (1024.0 * 1024.0)
-            lines.append(String(format: "多线程加速下载：%@（%.1f MB）", candidate.packageAsset.name, sizeMB))
+            if candidate.packageAsset.size > 0 {
+                let sizeMB = Double(candidate.packageAsset.size) / (1024.0 * 1024.0)
+                lines.append(String(format: "多线程加速下载：%@（%.1f MB）", candidate.packageAsset.name, sizeMB))
+            } else {
+                lines.append("多线程加速下载：\(candidate.packageAsset.name)")
+            }
         }
         if !candidate.releaseNotes.isEmpty {
             let trimmedNotes = Self.summarizeReleaseNotes(candidate.releaseNotes, maxChars: 420)
@@ -1435,6 +1535,21 @@ final class AppUpdater: NSObject {
         let outStr = String(data: outPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         let errStr = String(data: errPipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
         return (proc.terminationStatus, outStr.trimmingCharacters(in: .whitespacesAndNewlines), errStr.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+}
+
+// MARK: - Rate-Limit-Free Web Redirect Probe
+
+private final class NoRedirectDelegate: NSObject, URLSessionTaskDelegate {
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping (URLRequest?) -> Void
+    ) {
+        // Refuse redirect so caller reads the `Location: .../releases/tag/vX.Y.Z` header directly without fetching HTML!
+        completionHandler(nil)
     }
 }
 
