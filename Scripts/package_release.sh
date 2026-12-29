@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.4.0}"
+VERSION="${1:-1.5.0}"
 TAG="v${VERSION#v}"
 CLEAN_VERSION="${VERSION#v}"
 
@@ -14,9 +14,11 @@ STAGE_DIR="$RELEASE_DIR/dmg-staging"
 DMG_NAME="PawMate-${TAG}-macOS-universal.dmg"
 ZIP_NAME="PawMate-${TAG}-macOS-universal.zip"
 GUEST_DMG_NAME="PawMateGuest-${TAG}-macOS-universal.dmg"
+GUEST_ZIP_NAME="PawMateGuest-${TAG}-macOS-universal.zip"
 DMG_PATH="$RELEASE_DIR/$DMG_NAME"
 ZIP_PATH="$RELEASE_DIR/$ZIP_NAME"
 GUEST_DMG_PATH="$RELEASE_DIR/$GUEST_DMG_NAME"
+GUEST_ZIP_PATH="$RELEASE_DIR/$GUEST_ZIP_NAME"
 
 "$SCRIPT_DIR/build_app.sh" --universal --version "$CLEAN_VERSION"
 "$SCRIPT_DIR/build_app.sh" --universal --guest-only --version "$CLEAN_VERSION"
@@ -79,6 +81,9 @@ hdiutil create \
   "$DMG_PATH" >/dev/null
 rm -rf "$STAGE_DIR"
 
+echo "==> Creating $GUEST_ZIP_NAME..."
+ditto -c -k --sequesterRsrc --keepParent "$GUEST_BUNDLE" "$GUEST_ZIP_PATH"
+
 echo "==> Creating $GUEST_DMG_NAME..."
 mkdir -p "$STAGE_DIR"
 cp -R "$GUEST_BUNDLE" "$STAGE_DIR/PawMateGuest.app"
@@ -93,7 +98,7 @@ hdiutil create \
 rm -rf "$STAGE_DIR"
 
 echo "==> Generating SHA256SUMS.txt..."
-(cd "$RELEASE_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" "$GUEST_DMG_NAME" > SHA256SUMS.txt)
+(cd "$RELEASE_DIR" && shasum -a 256 "$DMG_NAME" "$ZIP_NAME" "$GUEST_DMG_NAME" "$GUEST_ZIP_NAME" > SHA256SUMS.txt)
 
 echo "==> Release artifacts ready:"
 ls -lh "$RELEASE_DIR"

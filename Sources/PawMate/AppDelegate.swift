@@ -63,6 +63,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         visitCoordinator.start()
 
+        AppUpdater.shared.configure(isGuestOnlyMode: isGuestOnlyMode)
+        AppUpdater.shared.onStateChanged = { [weak self] in
+            self?.rebuildStatusMenu()
+        }
+        AppUpdater.shared.onToast = { [weak self] msg, dur in
+            self?.visitCoordinator?.showToast(msg, duration: dur)
+        }
+        AppUpdater.shared.scheduleAutomaticCheckIfNeeded()
+
         if isGuestOnlyMode {
             NSLog("[PawMate] Running in Guest-Only Hosting Mode (no resident pet spawned)")
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
@@ -255,6 +264,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         menu.addItem(.separator())
 
+        menu.addItem(buildUpdateMenuItem())
+
         let quitItem = NSMenuItem(title: "退出萌爪串门版", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -404,6 +415,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(hotKeyItem)
 
         menu.addItem(.separator())
+
+        menu.addItem(buildUpdateMenuItem())
 
         let quitItem = NSMenuItem(title: "退出", action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
@@ -836,6 +849,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func treatVisitorSendHome(_ sender: NSMenuItem) {
         guard let id = sender.representedObject as? String else { return }
         visitCoordinator.performHostAction(.sendHome, onSessionID: id)
+    }
+
+    private func buildUpdateMenuItem() -> NSMenuItem {
+        let item = NSMenuItem(
+            title: AppUpdater.shared.menuItemTitle(),
+            action: #selector(checkForUpdatesAction),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.toolTip = AppUpdater.shared.menuItemTooltip()
+        if case .checking = AppUpdater.shared.state {
+            item.isEnabled = false
+        }
+        return item
+    }
+
+    @objc private func checkForUpdatesAction() {
+        AppUpdater.shared.handleMenuAction()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

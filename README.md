@@ -7,7 +7,7 @@
 内置 **🐱 猪咪**、**🐶 贝果**、**🐶 松鼠**，支持在桌面自由走动、趴窗口、自动踩上 Dock 栏，还能串门去朋友电脑上玩。
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white)](https://github.com/yichuanwang/animated-desktop-pet/releases)
-[![Release](https://img.shields.io/badge/Download-v1.4.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/latest)
+[![Release](https://img.shields.io/badge/Download-v1.5.0-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/latest)
 
 <table>
   <tr>
@@ -45,6 +45,7 @@
 - **按住拖拽**：拎起来放到任意位置或其他显示器
 - **右键宠物 / 点击顶部菜单栏爪印图标**：切换宠物、喂零食、触发专属动作、调整大小、开关鼠标穿透
 - **全局隐藏 / 唤出**：按 **`⌥⌘Z`**（可在菜单中自定义快捷键；开启鼠标穿透后按住 **`⌥ Option`** 可临时互动）
+- **应用内更新**：点击菜单 **检查更新…** 即可直接从 GitHub Releases 自动下载、校验并重启更新，无需手动下载 DMG
 
 ## 🏠 和朋友串门
 
