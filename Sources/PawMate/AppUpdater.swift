@@ -152,7 +152,7 @@ final class AppUpdater: NSObject {
     private var activeDownloader: ParallelDownloadCoordinator?
     private var activeCandidate: UpdateCandidate?
     private var activeWorkDir: URL?
-    private var progressPanel: UpdateProgressPanel?
+    private var updateWindow: SoftwareUpdateWindow?
     private var hasScheduledAutoCheck = false
     private var preferredRawHostIndex: Int = 0
     private let hostPreferenceLock = NSLock()
@@ -184,11 +184,11 @@ final class AppUpdater: NSObject {
 
     var currentVersionString: String {
         (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.2"
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? "1.6.3"
     }
 
     var currentVersion: SemVer {
-        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.2")!
+        SemVer(parsing: currentVersionString) ?? SemVer(parsing: "1.6.3")!
     }
 
     var appDisplayName: String {
@@ -217,21 +217,17 @@ final class AppUpdater: NSObject {
     func menuItemTitle() -> String {
         switch state {
         case .idle:
-            return "🔄 检查更新…"
+            return "检查更新…"
         case .checking:
-            return "🔄 正在检查更新…"
+            return "正在检查更新…"
         case .available(let c):
-            return "✨ 更新到 v\(c.version)…"
+            return "更新到 \(c.version)…"
         case .downloading(_, let p):
             let pct = Int(round(max(0, min(1, p)) * 100))
-            return "⏳ 正在下载更新（\(pct)%）…"
-        case .installing(_, let stage):
-            return "⏳ \(stage)"
+            return "正在下载更新（\(pct)%）…"
+        case .installing:
+            return "正在安装更新…"
         }
-    }
-
-    func menuItemTooltip() -> String {
-        "当前版本 v\(currentVersion)（支持增量加速更新 · \(githubRepo)）"
     }
 
     // MARK: - Public Entry Points
@@ -253,9 +249,9 @@ final class AppUpdater: NSObject {
     func handleMenuAction() {
         switch state {
         case .downloading, .installing:
-            progressPanel?.bringToFront()
+            updateWindow?.bringToFront()
         case .available(let candidate):
-            presentUpdateAvailableAlert(for: candidate)
+            presentUpdateAvailableDialog(for: candidate)
         case .checking:
             break
         case .idle:
@@ -266,7 +262,7 @@ final class AppUpdater: NSObject {
     func checkForUpdates(userInitiated: Bool) {
         switch state {
         case .checking, .downloading, .installing:
-            if userInitiated { progressPanel?.bringToFront() }
+            if userInitiated { updateWindow?.bringToFront() }
             return
         case .idle, .available:
             break
@@ -294,7 +290,7 @@ final class AppUpdater: NSObject {
                 DispatchQueue.main.async {
                     self.state = previousCandidate.map(State.available) ?? .idle
                     if userInitiated {
-                        self.presentCheckErrorAlert(detail: "无法检查更新：\(error.localizedDescription)")
+                        self.presentCheckErrorAlert()
                     }
                 }
             }
@@ -520,18 +516,11 @@ final class AppUpdater: NSObject {
         state = .available(candidate)
 
         if userInitiated {
-            presentUpdateAvailableAlert(for: candidate)
+            presentUpdateAvailableDialog(for: candidate)
         } else {
             let skipped = UserDefaults.standard.string(forKey: Self.skippedVersionKey)
             if skipped != candidate.version.description {
-                let sizeHint: String
-                if let plan = candidate.deltaPlan {
-                    let mb = Double(plan.totalDownloadBytes) / (1024.0 * 1024.0)
-                    sizeHint = String(format: "（增量仅 %.1f MB）", mb)
-                } else {
-                    sizeHint = ""
-                }
-                onToast?("✨ 发现新版本 v\(candidate.version)\(sizeHint)，点右上角爪印即可一键更新", 5.2)
+                onToast?("发现新版本 \(candidate.version)，点击菜单栏即可更新", 4.5)
             }
         }
     }
@@ -677,31 +666,26 @@ final class AppUpdater: NSObject {
         }
     }
 
-    // MARK: - User Dialogs
+    // MARK: - User Dialogs (Clean Native macOS Sparkle-Style UX)
 
     private func presentUpToDateAlert(latestTag: String) {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .informational
-        alert.messageText = "✅ 当前已是最新版本"
-        alert.informativeText = "\(appDisplayName) v\(currentVersion) 已是最新（GitHub 最新版本：\(latestTag)）。"
+        alert.messageText = "当前已是最新版本"
+        alert.informativeText = "\(appDisplayName) \(currentVersion) 已是最新版本。"
         alert.addButton(withTitle: "好")
-        alert.addButton(withTitle: "打开 GitHub 发布页")
-        if alert.runModal() == .alertSecondButtonReturn {
-            if let url = URL(string: "https://github.com/\(githubRepo)/releases") {
-                NSWorkspace.shared.open(url)
-            }
-        }
+        alert.runModal()
     }
 
-    private func presentCheckErrorAlert(detail: String) {
+    private func presentCheckErrorAlert() {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "检查更新失败"
-        alert.informativeText = detail
+        alert.messageText = "暂时无法检查更新"
+        alert.informativeText = "请检查网络连接后稍后再试。"
         alert.addButton(withTitle: "好")
-        alert.addButton(withTitle: "手动打开 GitHub")
+        alert.addButton(withTitle: "前往下载页")
         if alert.runModal() == .alertSecondButtonReturn {
             if let url = URL(string: "https://github.com/\(githubRepo)/releases/latest") {
                 NSWorkspace.shared.open(url)
@@ -709,64 +693,51 @@ final class AppUpdater: NSObject {
         }
     }
 
-    private func presentUpdateAvailableAlert(for candidate: UpdateCandidate) {
-        NSApp.activate(ignoringOtherApps: true)
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = "✨ 发现新版本 v\(candidate.version)"
-
-        var lines: [String] = [
-            "当前版本：v\(currentVersion)  →  最新版本：v\(candidate.version)"
-        ]
-        if let plan = candidate.deltaPlan {
-            let dlMB = Double(plan.totalDownloadBytes) / (1024.0 * 1024.0)
-            let savedMB = Double(plan.reusedBytes) / (1024.0 * 1024.0)
-            let totalFiles = plan.manifest.files.count
-            lines.append(String(
-                format: "增量加速更新：仅需下载 %.1f MB（复用本地 %d/%d 个素材，省去 %.0f MB）",
-                dlMB, plan.reusedFiles.count, totalFiles, savedMB
-            ))
-        } else {
-            if candidate.packageAsset.size > 0 {
-                let sizeMB = Double(candidate.packageAsset.size) / (1024.0 * 1024.0)
-                lines.append(String(format: "多线程加速下载：%@（%.1f MB）", candidate.packageAsset.name, sizeMB))
-            } else {
-                lines.append("多线程加速下载：\(candidate.packageAsset.name)")
+    private func presentUpdateAvailableDialog(for candidate: UpdateCandidate) {
+        let cleanNotes = Self.cleanReleaseHighlights(candidate.releaseNotes)
+        let win = updateWindow ?? SoftwareUpdateWindow(appName: appDisplayName)
+        updateWindow = win
+        win.showAvailable(
+            appName: appDisplayName,
+            currentVersion: currentVersion.description,
+            newVersion: candidate.version.description,
+            highlights: cleanNotes,
+            onInstall: { [weak self] in
+                UserDefaults.standard.removeObject(forKey: Self.skippedVersionKey)
+                self?.startDownload(for: candidate)
+            },
+            onLater: { [weak self] in
+                self?.updateWindow?.close()
+                self?.updateWindow = nil
+            },
+            onSkip: { [weak self] in
+                UserDefaults.standard.set(candidate.version.description, forKey: Self.skippedVersionKey)
+                self?.updateWindow?.close()
+                self?.updateWindow = nil
             }
-        }
-        if !candidate.releaseNotes.isEmpty {
-            let trimmedNotes = Self.summarizeReleaseNotes(candidate.releaseNotes, maxChars: 420)
-            lines.append("")
-            lines.append("更新内容：")
-            lines.append(trimmedNotes)
-        }
-        alert.informativeText = lines.joined(separator: "\n")
-        alert.addButton(withTitle: "立即更新")
-        alert.addButton(withTitle: "稍后提醒")
-        alert.addButton(withTitle: "跳过此版本")
-
-        switch alert.runModal() {
-        case .alertFirstButtonReturn:
-            UserDefaults.standard.removeObject(forKey: Self.skippedVersionKey)
-            startDownload(for: candidate)
-        case .alertThirdButtonReturn:
-            UserDefaults.standard.set(candidate.version.description, forKey: Self.skippedVersionKey)
-        default:
-            break
-        }
+        )
     }
 
-    private static func summarizeReleaseNotes(_ raw: String, maxChars: Int) -> String {
-        let cleaned = raw
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.hasPrefix("<!--") }
-            .joined(separator: "\n")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        if cleaned.count <= maxChars { return cleaned }
-        let idx = cleaned.index(cleaned.startIndex, offsetBy: maxChars)
-        return String(cleaned[..<idx]) + "…"
+    /// Extracts only concise user-facing highlights from release notes (stripping headings, markdown stars, and download boilerplate).
+    private static func cleanReleaseHighlights(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var lines: [String] = []
+        for rawLine in raw.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false) {
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("## 下载") || trimmed.hasPrefix("## Download") {
+                break
+            }
+            if trimmed.isEmpty || trimmed.hasPrefix("#") || trimmed.hasPrefix("<!--") {
+                continue
+            }
+            let cleaned = trimmed
+                .replacingOccurrences(of: "**", with: "")
+                .replacingOccurrences(of: "`", with: "")
+            let bullet = cleaned.hasPrefix("- ") ? "• " + String(cleaned.dropFirst(2)) : cleaned
+            lines.append(bullet)
+            if lines.count >= 5 { break }
+        }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: - Accelerated Delta & Parallel Range Download Pipeline
@@ -789,18 +760,15 @@ final class AppUpdater: NSObject {
         activeWorkDir = workDir
         state = .downloading(candidate, progress: 0)
 
-        let modeSubtitle = candidate.deltaPlan != nil
-            ? "增量加速下载 v\(candidate.version)…"
-            : "多线程加速下载 v\(candidate.version)…"
-        let panel = UpdateProgressPanel(
-            title: "正在更新 \(appDisplayName)",
-            subtitle: modeSubtitle,
+        let win = updateWindow ?? SoftwareUpdateWindow(appName: appDisplayName)
+        updateWindow = win
+        win.showProgress(
+            headline: "正在下载 \(appDisplayName) \(candidate.version)…",
+            detail: "正在准备下载…",
             onCancel: { [weak self] in
                 self?.cancelActiveDownload(resetState: true)
             }
         )
-        progressPanel = panel
-        panel.show()
 
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             guard let self else { return }
@@ -823,9 +791,6 @@ final class AppUpdater: NSObject {
                 } catch {
                     if coordinator.isCancelled { return }
                     NSLog("[AppUpdater] Delta sync failed (\(error.localizedDescription)); automatically falling back to full parallel download")
-                    DispatchQueue.main.async {
-                        self.progressPanel?.setSubtitle("增量校验未命中，自动切换全量多线程下载…")
-                    }
                 }
             }
 
@@ -915,7 +880,7 @@ final class AppUpdater: NSObject {
         guard !coordinator.isCancelled else { throw UpdaterError.cancelled }
 
         // 3. Extract core bundle & assemble full `.app` by cloning unchanged local resources + moving changed files
-        updateInstallStage(candidate, stage: "正在快速拼装增量更新…")
+        updateInstallStage(candidate, stage: "正在准备安装…")
         let assembleRoot = workDir.appendingPathComponent("assembled", isDirectory: true)
         try FileManager.default.createDirectory(at: assembleRoot, withIntermediateDirectories: true)
         let assembledApp = try Self.extractAppBundle(
@@ -945,7 +910,7 @@ final class AppUpdater: NSObject {
         }
 
         // 4. Cryptographically verify the assembled bundle's sealed macOS code signature!
-        updateInstallStage(candidate, stage: "正在校验应用签名与完整性…")
+        updateInstallStage(candidate, stage: "正在安装更新…")
         try Self.validateExtractedApp(
             at: assembledApp,
             expectedBundleID: Bundle.main.bundleIdentifier,
@@ -1086,7 +1051,7 @@ final class AppUpdater: NSObject {
 
         // 1. Optional SHA-256 verification against SHA256SUMS.txt
         if let checksumAsset = candidate.checksumAsset {
-            updateInstallStage(candidate, stage: "正在校验 SHA-256…")
+            updateInstallStage(candidate, stage: "正在准备安装…")
             let sumURLs = releaseAssetCandidateURLs(asset: checksumAsset, tagName: candidate.tagName)
             let sumsData = try fetchSmallDataSync(urls: sumURLs)
             if let sumsText = String(data: sumsData, encoding: .utf8),
@@ -1100,7 +1065,7 @@ final class AppUpdater: NSObject {
         }
 
         // 2. Extract `.app` from `.zip` or `.dmg`
-        updateInstallStage(candidate, stage: "正在解压安装包…")
+        updateInstallStage(candidate, stage: "正在准备安装…")
         let extractDir = workDir.appendingPathComponent("extracted", isDirectory: true)
         try FileManager.default.createDirectory(at: extractDir, withIntermediateDirectories: true)
         let extractedApp = try Self.extractAppBundle(
@@ -1110,7 +1075,7 @@ final class AppUpdater: NSObject {
         )
 
         // 3. Verify Bundle ID, version, and code signature
-        updateInstallStage(candidate, stage: "正在校验应用完整性…")
+        updateInstallStage(candidate, stage: "正在安装更新…")
         try Self.validateExtractedApp(
             at: extractedApp,
             expectedBundleID: Bundle.main.bundleIdentifier,
@@ -1136,11 +1101,10 @@ final class AppUpdater: NSObject {
             if newPct != prevPct {
                 self.state = .downloading(candidate, progress: clamped)
             }
-            self.progressPanel?.updateProgress(
+            self.updateWindow?.updateProgress(
                 fraction: clamped,
                 downloadedBytes: downloaded,
-                totalBytes: total,
-                bytesPerSec: bytesPerSec
+                totalBytes: total
             )
         }
     }
@@ -1148,8 +1112,8 @@ final class AppUpdater: NSObject {
     private func cancelActiveDownload(resetState: Bool) {
         activeDownloader?.cancel()
         activeDownloader = nil
-        progressPanel?.close()
-        progressPanel = nil
+        updateWindow?.close()
+        updateWindow = nil
         if let dir = activeWorkDir {
             try? FileManager.default.removeItem(at: dir)
             activeWorkDir = nil
@@ -1164,14 +1128,14 @@ final class AppUpdater: NSObject {
     private func updateInstallStage(_ candidate: UpdateCandidate, stage: String) {
         DispatchQueue.main.async { [weak self] in
             self?.state = .installing(candidate, stage: stage)
-            self?.progressPanel?.setIndeterminate(status: stage)
+            self?.updateWindow?.setIndeterminate(headline: stage)
         }
     }
 
     private func cleanupProgressAndSession() {
         activeDownloader = nil
-        progressPanel?.close()
-        progressPanel = nil
+        updateWindow?.close()
+        updateWindow = nil
         activeCandidate = nil
         activeWorkDir = nil
     }
@@ -1204,7 +1168,7 @@ final class AppUpdater: NSObject {
             && (!fm.fileExists(atPath: targetApp.path) || fm.isWritableFile(atPath: targetApp.path))
 
         state = .installing(candidate, stage: "正在安装并重启…")
-        progressPanel?.setIndeterminate(status: "正在替换并重启 \(appDisplayName)…")
+        updateWindow?.setIndeterminate(headline: "正在重启 \(appDisplayName)…")
 
         if canWriteDirectly {
             do {
@@ -1277,10 +1241,11 @@ final class AppUpdater: NSObject {
         NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.alertStyle = .warning
-        alert.messageText = "更新安装失败"
-        alert.informativeText = "\(message)\n\n你也可以点击下方按钮手动前往 GitHub Releases 下载安装包。"
+        alert.messageText = "更新未能完成"
+        alert.informativeText = "下载或安装过程中出现问题，请稍后重试，或前往下载页手动安装。"
+        NSLog("[AppUpdater] Install error detail: \(message)")
         alert.addButton(withTitle: "好")
-        alert.addButton(withTitle: "打开 GitHub 下载页")
+        alert.addButton(withTitle: "前往下载页")
         if alert.runModal() == .alertSecondButtonReturn {
             NSWorkspace.shared.open(candidate.htmlURL)
         }
@@ -1914,40 +1879,81 @@ private final class StreamingFileDelegate: NSObject, URLSessionDataDelegate {
     }
 }
 
-// MARK: - Minimal Native Floating Progress Panel
+// MARK: - Native macOS Sparkle-Style Software Update Window
 
-private final class UpdateProgressPanel {
+private final class SoftwareUpdateWindow {
     private let panel: NSPanel
-    private let statusLabel: NSTextField
-    private let detailLabel: NSTextField
+    private let iconView: NSImageView
+    private let headlineLabel: NSTextField
+    private let subtitleLabel: NSTextField
+    private let notesContainer: NSScrollView
+    private let notesTextView: NSTextView
     private let progressBar: NSProgressIndicator
+    private let progressCaption: NSTextField
+    private let skipButton: NSButton
+    private let laterButton: NSButton
+    private let primaryButton: NSButton
     private let cancelButton: NSButton
-    private let onCancel: () -> Void
 
-    init(title: String, subtitle: String, onCancel: @escaping () -> Void) {
-        self.onCancel = onCancel
+    private var onInstall: (() -> Void)?
+    private var onLater: (() -> Void)?
+    private var onSkip: (() -> Void)?
+    private var onCancel: (() -> Void)?
 
-        let rect = NSRect(x: 0, y: 0, width: 410, height: 136)
+    init(appName: String) {
+        let initialRect = NSRect(x: 0, y: 0, width: 420, height: 146)
         panel = NSPanel(
-            contentRect: rect,
-            styleMask: [.titled],
+            contentRect: initialRect,
+            styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
-        panel.title = title
+        panel.title = "软件更新"
         panel.level = .floating
         panel.isReleasedWhenClosed = false
-        panel.center()
+        panel.isMovableByWindowBackground = true
 
-        let content = NSView(frame: rect)
+        let content = NSView(frame: initialRect)
         panel.contentView = content
 
-        statusLabel = NSTextField(labelWithString: subtitle)
-        statusLabel.font = NSFont.systemFont(ofSize: 13, weight: .semibold)
-        statusLabel.frame = NSRect(x: 20, y: 98, width: 370, height: 20)
-        content.addSubview(statusLabel)
+        iconView = NSImageView(frame: NSRect(x: 22, y: 66, width: 56, height: 56))
+        iconView.image = NSApp.applicationIconImage
+        iconView.imageScaling = .scaleProportionallyUpOrDown
+        content.addSubview(iconView)
 
-        progressBar = NSProgressIndicator(frame: NSRect(x: 20, y: 70, width: 370, height: 16))
+        headlineLabel = NSTextField(labelWithString: "\(appName)有可用更新")
+        headlineLabel.font = NSFont.systemFont(ofSize: 14, weight: .semibold)
+        headlineLabel.textColor = .labelColor
+        headlineLabel.lineBreakMode = .byTruncatingTail
+        content.addSubview(headlineLabel)
+
+        subtitleLabel = NSTextField(wrappingLabelWithString: "")
+        subtitleLabel.font = NSFont.systemFont(ofSize: 12, weight: .regular)
+        subtitleLabel.textColor = .secondaryLabelColor
+        content.addSubview(subtitleLabel)
+
+        notesContainer = NSScrollView(frame: .zero)
+        notesContainer.hasVerticalScroller = true
+        notesContainer.autohidesScrollers = true
+        notesContainer.borderType = .noBorder
+        notesContainer.drawsBackground = true
+        notesContainer.backgroundColor = NSColor.textBackgroundColor.withAlphaComponent(0.55)
+        notesContainer.wantsLayer = true
+        notesContainer.layer?.cornerRadius = 8
+        notesContainer.layer?.borderWidth = 0.5
+        notesContainer.layer?.borderColor = NSColor.separatorColor.cgColor
+
+        notesTextView = NSTextView(frame: NSRect(x: 0, y: 0, width: 310, height: 96))
+        notesTextView.isEditable = false
+        notesTextView.isSelectable = false
+        notesTextView.drawsBackground = false
+        notesTextView.textContainerInset = NSSize(width: 8, height: 8)
+        notesTextView.font = NSFont.systemFont(ofSize: 11.5, weight: .regular)
+        notesTextView.textColor = .labelColor
+        notesContainer.documentView = notesTextView
+        content.addSubview(notesContainer)
+
+        progressBar = NSProgressIndicator(frame: .zero)
         progressBar.style = .bar
         progressBar.isIndeterminate = false
         progressBar.minValue = 0
@@ -1955,70 +1961,147 @@ private final class UpdateProgressPanel {
         progressBar.doubleValue = 0
         content.addSubview(progressBar)
 
-        detailLabel = NSTextField(labelWithString: "正在连接高速节点…")
-        detailLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
-        detailLabel.textColor = .secondaryLabelColor
-        detailLabel.frame = NSRect(x: 20, y: 44, width: 370, height: 16)
-        content.addSubview(detailLabel)
+        progressCaption = NSTextField(labelWithString: "")
+        progressCaption.font = NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        progressCaption.textColor = .secondaryLabelColor
+        content.addSubview(progressCaption)
+
+        skipButton = NSButton(title: "跳过此版本", target: nil, action: nil)
+        skipButton.bezelStyle = .rounded
+        skipButton.controlSize = .regular
+        content.addSubview(skipButton)
+
+        laterButton = NSButton(title: "稍后提醒", target: nil, action: nil)
+        laterButton.bezelStyle = .rounded
+        laterButton.controlSize = .regular
+        content.addSubview(laterButton)
+
+        primaryButton = NSButton(title: "立即更新", target: nil, action: nil)
+        primaryButton.bezelStyle = .rounded
+        primaryButton.keyEquivalent = "\r"
+        primaryButton.controlSize = .regular
+        content.addSubview(primaryButton)
 
         cancelButton = NSButton(title: "取消", target: nil, action: nil)
         cancelButton.bezelStyle = .rounded
-        cancelButton.frame = NSRect(x: 318, y: 12, width: 72, height: 28)
+        cancelButton.controlSize = .regular
         content.addSubview(cancelButton)
 
+        skipButton.target = self
+        skipButton.action = #selector(skipTapped)
+        laterButton.target = self
+        laterButton.action = #selector(laterTapped)
+        primaryButton.target = self
+        primaryButton.action = #selector(installTapped)
         cancelButton.target = self
         cancelButton.action = #selector(cancelTapped)
     }
 
-    func show() {
-        NSApp.activate(ignoringOtherApps: true)
-        panel.center()
-        panel.makeKeyAndOrderFront(nil)
+    func showAvailable(
+        appName: String,
+        currentVersion: String,
+        newVersion: String,
+        highlights: String,
+        onInstall: @escaping () -> Void,
+        onLater: @escaping () -> Void,
+        onSkip: @escaping () -> Void
+    ) {
+        self.onInstall = onInstall
+        self.onLater = onLater
+        self.onSkip = onSkip
+
+        let hasNotes = !highlights.isEmpty
+        let width: CGFloat = 420
+        let height: CGFloat = hasNotes ? 250 : 138
+        resizePanel(width: width, height: height)
+
+        iconView.frame = NSRect(x: 22, y: height - 76, width: 54, height: 54)
+        headlineLabel.stringValue = "\(appName)有可用更新"
+        headlineLabel.frame = NSRect(x: 92, y: height - 42, width: width - 114, height: 20)
+
+        subtitleLabel.stringValue = "\(newVersion) 版本现已推出，当前为 \(currentVersion)。"
+        subtitleLabel.frame = NSRect(x: 92, y: height - 64, width: width - 114, height: 18)
+        subtitleLabel.isHidden = false
+
+        notesContainer.isHidden = !hasNotes
+        if hasNotes {
+            notesContainer.frame = NSRect(x: 92, y: 58, width: width - 114, height: height - 134)
+            notesTextView.string = highlights
+            notesTextView.frame = NSRect(x: 0, y: 0, width: notesContainer.bounds.width, height: notesContainer.bounds.height)
+        }
+
+        progressBar.isHidden = true
+        progressCaption.isHidden = true
+        cancelButton.isHidden = true
+
+        skipButton.isHidden = false
+        laterButton.isHidden = false
+        primaryButton.isHidden = false
+        skipButton.frame = NSRect(x: 20, y: 16, width: 92, height: 28)
+        laterButton.frame = NSRect(x: width - 196, y: 16, width: 84, height: 28)
+        primaryButton.frame = NSRect(x: width - 104, y: 16, width: 84, height: 28)
+        panel.standardWindowButton(.closeButton)?.isEnabled = true
+
+        presentCentered()
+    }
+
+    func showProgress(headline: String, detail: String, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+
+        let width: CGFloat = 400
+        let height: CGFloat = 128
+        resizePanel(width: width, height: height)
+
+        iconView.frame = NSRect(x: 22, y: height - 76, width: 52, height: 52)
+        headlineLabel.stringValue = headline
+        headlineLabel.frame = NSRect(x: 88, y: height - 42, width: width - 110, height: 20)
+
+        subtitleLabel.isHidden = true
+        notesContainer.isHidden = true
+        skipButton.isHidden = true
+        laterButton.isHidden = true
+        primaryButton.isHidden = true
+
+        progressBar.isHidden = false
+        progressBar.isIndeterminate = false
+        progressBar.doubleValue = 0
+        progressBar.frame = NSRect(x: 88, y: height - 68, width: width - 110, height: 14)
+
+        progressCaption.isHidden = false
+        progressCaption.stringValue = detail
+        progressCaption.frame = NSRect(x: 88, y: 22, width: width - 188, height: 16)
+
+        cancelButton.isHidden = false
+        cancelButton.isEnabled = true
+        cancelButton.frame = NSRect(x: width - 92, y: 16, width: 70, height: 28)
+        panel.standardWindowButton(.closeButton)?.isEnabled = false
+
+        presentCentered()
+    }
+
+    func updateProgress(fraction: Double, downloadedBytes: Int64, totalBytes: Int64) {
+        progressBar.isIndeterminate = false
+        progressBar.doubleValue = fraction
+        let dlMB = Double(downloadedBytes) / (1024.0 * 1024.0)
+        if totalBytes > 0 {
+            let totMB = Double(totalBytes) / (1024.0 * 1024.0)
+            progressCaption.stringValue = String(format: "%.1f MB / %.1f MB", dlMB, totMB)
+        } else {
+            progressCaption.stringValue = String(format: "已下载 %.1f MB", dlMB)
+        }
+    }
+
+    func setIndeterminate(headline: String) {
+        headlineLabel.stringValue = headline
+        progressCaption.stringValue = "完成后将自动重启"
+        progressBar.isIndeterminate = true
+        progressBar.startAnimation(nil)
+        cancelButton.isEnabled = false
     }
 
     func bringToFront() {
         NSApp.activate(ignoringOtherApps: true)
         panel.makeKeyAndOrderFront(nil)
-    }
-
-    func setSubtitle(_ text: String) {
-        statusLabel.stringValue = text
-    }
-
-    func updateProgress(fraction: Double, downloadedBytes: Int64, totalBytes: Int64, bytesPerSec: Double) {
-        progressBar.isIndeterminate = false
-        progressBar.doubleValue = fraction
-        let dlMB = Double(downloadedBytes) / (1024.0 * 1024.0)
-        let speedStr: String = {
-            if bytesPerSec >= 1024 * 1024 {
-                return String(format: "%.1f MB/s", bytesPerSec / (1024 * 1024))
-            } else if bytesPerSec >= 1024 {
-                return String(format: "%.0f KB/s", bytesPerSec / 1024)
-            } else {
-                return "计算中…"
-            }
-        }()
-        if totalBytes > 0 {
-            let totMB = Double(totalBytes) / (1024.0 * 1024.0)
-            let pct = Int(round(fraction * 100))
-            let etaStr: String = {
-                guard bytesPerSec >= 4096, totalBytes > downloadedBytes else { return "" }
-                let sec = Int(ceil(Double(totalBytes - downloadedBytes) / bytesPerSec))
-                if sec >= 60 { return " · 剩余约 \(sec / 60) 分 \(sec % 60) 秒" }
-                return " · 剩余约 \(max(1, sec)) 秒"
-            }()
-            detailLabel.stringValue = String(format: "%.1f / %.1f MB（%d%%）· %@%@", dlMB, totMB, pct, speedStr, etaStr)
-        } else {
-            detailLabel.stringValue = String(format: "已下载 %.1f MB · %@", dlMB, speedStr)
-        }
-    }
-
-    func setIndeterminate(status: String) {
-        statusLabel.stringValue = status
-        detailLabel.stringValue = "请稍候，完成后将自动重启应用…"
-        progressBar.isIndeterminate = true
-        progressBar.startAnimation(nil)
-        cancelButton.isEnabled = false
     }
 
     func close() {
@@ -2027,7 +2110,29 @@ private final class UpdateProgressPanel {
         panel.close()
     }
 
-    @objc private func cancelTapped() {
-        onCancel()
+    private func resizePanel(width: CGFloat, height: CGFloat) {
+        let wasVisible = panel.isVisible
+        var frame = panel.frameRect(forContentRect: NSRect(x: 0, y: 0, width: width, height: height))
+        if wasVisible {
+            let oldTop = panel.frame.maxY
+            frame.origin.x = panel.frame.midX - frame.width * 0.5
+            frame.origin.y = oldTop - frame.height
+            panel.setFrame(frame, display: true, animate: true)
+        } else {
+            panel.setContentSize(NSSize(width: width, height: height))
+        }
     }
+
+    private func presentCentered() {
+        NSApp.activate(ignoringOtherApps: true)
+        if !panel.isVisible {
+            panel.center()
+        }
+        panel.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func installTapped() { onInstall?() }
+    @objc private func laterTapped() { onLater?() }
+    @objc private func skipTapped() { onSkip?() }
+    @objc private func cancelTapped() { onCancel?() }
 }

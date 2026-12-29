@@ -858,7 +858,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             keyEquivalent: ""
         )
         item.target = self
-        item.toolTip = AppUpdater.shared.menuItemTooltip()
         if case .checking = AppUpdater.shared.state {
             item.isEnabled = false
         }

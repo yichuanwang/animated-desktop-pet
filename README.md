@@ -7,7 +7,7 @@
 内置 **🐱 猪咪**、**🐶 贝果**、**🐶 松鼠**，支持在桌面自由走动、趴窗口、自动踩上 Dock 栏，还能串门去朋友电脑上玩。
 
 [![macOS 14+](https://img.shields.io/badge/macOS-14.0%2B-000000?logo=apple&logoColor=white)](https://github.com/yichuanwang/animated-desktop-pet/releases)
-[![Release](https://img.shields.io/badge/Download-v1.6.2-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/latest)
+[![Release](https://img.shields.io/badge/Download-v1.6.3-brightgreen)](https://github.com/yichuanwang/animated-desktop-pet/releases/latest)
 
 <table>
   <tr>
