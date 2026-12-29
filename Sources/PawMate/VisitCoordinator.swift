@@ -301,7 +301,7 @@ final class VisitCoordinator: NSObject {
     }
 
     var canTriggerSocialBeat: Bool {
-        guard let resident = residentEngine, resident.isOnDesktopFloor else { return false }
+        guard let resident = residentEngine, resident.isReadyForForcedSocialBeat else { return false }
         return incomingSessions.values.contains { $0.visitorEngine != nil }
     }
 
@@ -336,7 +336,12 @@ final class VisitCoordinator: NSObject {
         let fromRight: Bool = {
             if let resident = residentEngine {
                 let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
-                return resident.currentFootCenter.x < vf.midX
+                // Prefer whichever edge gives enough room while avoiding a 15-second full-screen trek
+                let spaceRight = vf.maxX - resident.currentFootCenter.x
+                let spaceLeft = resident.currentFootCenter.x - vf.minX
+                if spaceRight >= 300 { return true }
+                if spaceLeft >= 300 { return false }
+                return spaceRight >= spaceLeft
             }
             return Bool.random()
         }()
@@ -441,12 +446,15 @@ final class VisitCoordinator: NSObject {
         alwaysClickThrough: Bool,
         allowWindowPerching: Bool
     ) {
+        let sizeChanged = (hostSizePreset != sizePreset)
         hostSizePreset = sizePreset
         hostAlwaysClickThrough = alwaysClickThrough
         hostAllowWindowPerching = allowWindowPerching
         for session in incomingSessions.values {
             guard let ve = session.visitorEngine else { continue }
-            ve.sizePreset = sizePreset
+            if session.isLocalCompanion || session.profile?.sizePreset == nil || (isGuestOnlyMode && sizeChanged) {
+                ve.sizePreset = sizePreset
+            }
             ve.alwaysClickThroughEnabled = alwaysClickThrough
             ve.allowWindowPerching = allowWindowPerching
         }
@@ -1163,10 +1171,13 @@ final class VisitCoordinator: NSObject {
     ) {
         let stayDuration = stayDurationOverride ?? TimeInterval.random(in: 55...95)
         let targetDisplay = residentEngine?.currentDisplayID ?? (NSScreen.main ?? NSScreen.screens.first)?.displayID
+        let visitorSize = profile.sizePreset.flatMap(PetSizePreset.init(rawValue:))
+            ?? residentEngine?.sizePreset
+            ?? hostSizePreset
         let ve = PetEngine(
             role: .visitor(profile: profile, stayDuration: stayDuration),
             initialPackID: profile.packID,
-            initialSizePreset: residentEngine?.sizePreset ?? hostSizePreset,
+            initialSizePreset: visitorSize,
             targetDisplayID: targetDisplay
         )
         ve.allowWindowPerching = residentEngine?.allowWindowPerching ?? hostAllowWindowPerching
@@ -1209,12 +1220,15 @@ final class VisitCoordinator: NSObject {
             }
         }
 
-        // Land comfortably beside the resident pet if resident is on screen; otherwise walk nicely into the room
+        // Step cleanly onto the screen within ~2.5-3.5s so arrival greeting triggers briskly while resident is nearby!
         var targetX: CGFloat?
         if let resident = residentEngine, !resident.isHidden && !resident.isAwayVisiting {
+            let vf = (NSScreen.main ?? NSScreen.screens.first)?.visibleFrame ?? .zero
             let rx = resident.currentFootCenter.x
-            let offset: CGFloat = fromRight ? 165 : -165
-            targetX = rx + offset
+            let desired = fromRight ? (rx + 185) : (rx - 185)
+            // Cap initial edge walk-in to ~340pt from entry bezel so resident & visitor quickly meet in the middle
+            let maxWalkIn = fromRight ? max(vf.minX + 180, vf.maxX - 340) : min(vf.maxX - 180, vf.minX + 340)
+            targetX = fromRight ? max(desired, maxWalkIn) : min(desired, maxWalkIn)
         }
 
         ve.beginWalkInFromVisit(

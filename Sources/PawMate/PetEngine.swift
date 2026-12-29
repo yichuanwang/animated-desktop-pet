@@ -246,9 +246,20 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
     }
 
+    enum SocialChaseRole {
+        case leader
+        case chaser
+    }
+
     /// LAN visiting & dual-pet social callbacks (wired by `VisitCoordinator` / `SocialChoreographer`).
     var residentFootCenterProvider: (() -> NSPoint?)?
-    var personalSpaceAvoidXProvider: (() -> [CGFloat])?
+    /// Returns `(partnerCenterX, partnerHalfWidthPoints)` for ambient wandering avoidance (inactive during beats).
+    var personalSpaceAvoidXProvider: (() -> [(x: CGFloat, halfWidth: CGFloat)])?
+    /// Always returns `(partnerCenterX, partnerForwardReachPoints)` for floor partner while co-present so moving
+    /// custom actions (like Songshu's `army_crawl`) stop cleanly at the partner's silhouette edge instead of passing through!
+    var partnerCollisionProvider: (() -> (x: CGFloat, halfWidth: CGFloat)?)?
+    var companionMagnetXProvider: (() -> CGFloat?)?
+    var socialChasePartnerProvider: (() -> (x: CGFloat, dir: CGFloat, isRunning: Bool)?)?
     var onVisitorInteraction: ((VisitInteractionKind) -> Void)?
     var onResidentHumanInteraction: (() -> Void)?
     var onVisitorRequestContextMenu: (() -> NSMenu)?
@@ -260,12 +271,115 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     var currentSpecies: PetSpecies { currentPack.manifest.species }
     var currentSizeScale: CGFloat { sizeScale }
+    var currentWalkSpeedPointsPerSec: CGFloat { walkSpeed }
+    var currentHorizontalDirection: CGFloat { facingRight ? 1 : -1 }
+    var isRunningForSocial: Bool {
+        switch state {
+        case .run, .zoomieManeuver: return true
+        default: return false
+        }
+    }
+    var isCurrentlyWalkingForSocial: Bool {
+        if case .walk = state { return true }
+        return false
+    }
+    /// Exact horizontal ground distance (in macOS screen points) a transition bridge clip naturally travels
+    /// according to its embedded Root-Motion curve (`0` if the clip doesn't exist or is stationary).
+    func bridgeTravelDistancePoints(named clipName: String) -> CGFloat {
+        guard let dur = ClipStore.shared.duration(named: clipName, packID: currentPackID),
+              dur > 0.05,
+              let curve = ClipStore.shared.rootMotionCurve(named: clipName, packID: currentPackID) else {
+            return 0
+        }
+        let renderedVideoHeight = windowHeight * 0.88 * visualScaleForClipKey(clipName)
+        let extraMult = CGFloat(currentPack.manifest.rendering.fullHeightRootMotionMult[clipName] ?? 1.0)
+        return curve.averageSpeed * CGFloat(dur) * renderedVideoHeight * extraMult
+    }
+    /// Distance naturally traveled while smoothly braking from `.walk` to `.idle` via `walk_to_idle`.
+    var walkBrakeDistancePoints: CGFloat {
+        bridgeTravelDistancePoints(named: "walk_to_idle")
+    }
+    /// Distance naturally traveled while smoothly standing up from `.idle` into `.walk` (`0` if already walking).
+    var walkStartDistancePoints: CGFloat {
+        if case .walk = state { return 0 }
+        if case .arrivingEdge = state { return 0 }
+        return bridgeTravelDistancePoints(named: "idle_to_walk")
+    }
+    /// Minimum horizontal travel distance for a clean full-bridge walk cycle (`idle_to_walk -> walk_to_idle`).
+    var minWalkMoveDistancePoints: CGFloat {
+        walkStartDistancePoints + walkBrakeDistancePoints
+    }
+    /// Distance naturally traveled while smoothly decelerating from `.run` to `.idle` (`run_to_walk -> walk_to_idle`).
+    var runBrakeDistancePoints: CGFloat {
+        bridgeTravelDistancePoints(named: "run_to_walk") + walkBrakeDistancePoints
+    }
+    /// Minimum horizontal distance required to justify accelerating into `.run` via real bridges (`idle_to_walk -> walk_to_run -> run -> run_to_walk -> walk_to_idle`).
+    var minRunMoveDistancePoints: CGFloat {
+        walkStartDistancePoints
+            + bridgeTravelDistancePoints(named: "walk_to_run")
+            + runBrakeDistancePoints
+            + 90 * sizeScale
+    }
+    /// Expected total duration of locomotion entry bridges before reaching `targetClip` (e.g. `"walk"` or `"run"`).
+    func estimatedLocomotionEntryDuration(to targetClip: String) -> TimeInterval {
+        var total: TimeInterval = 0
+        if case .walk = state {
+            if targetClip == ClipSlot.run.rawValue,
+               let b = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.run.rawValue, packID: currentPackID),
+               let d = ClipStore.shared.duration(named: b, packID: currentPackID) {
+                total += d
+            }
+            return total
+        }
+        if case .run = state { return 0 }
+        if let fk = state.clipKey, fk != ClipSlot.idle.rawValue,
+           let exitB = ClipStore.shared.transitionClipName(from: fk, to: ClipSlot.idle.rawValue, packID: currentPackID),
+           let d = ClipStore.shared.duration(named: exitB, packID: currentPackID) {
+            total += d
+        }
+        if let i2w = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID),
+           let d = ClipStore.shared.duration(named: i2w, packID: currentPackID) {
+            total += d
+        }
+        if targetClip == ClipSlot.run.rawValue,
+           let w2r = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.run.rawValue, packID: currentPackID),
+           let d = ClipStore.shared.duration(named: w2r, packID: currentPackID) {
+            total += d
+        }
+        return total
+    }
     var currentFloorHorizontalBounds: (minX: CGFloat, maxX: CGFloat) {
         horizontalMovementBounds(for: tracker.floorSurface(on: activeScreen))
     }
 
     func hasClip(named name: String) -> Bool {
         ClipStore.shared.url(named: name, packID: currentPackID) != nil
+    }
+
+    func resolveFirstAvailableClip(_ candidates: [String]) -> String? {
+        candidates.first { ClipStore.shared.url(named: $0, packID: currentPackID) != nil }
+    }
+
+    /// Exact distance (in macOS screen points) from `footCenter.x` to the pet's front-most opaque pixel
+    /// (nose tip or outstretched paw) when facing a partner during `clipName`.
+    func forwardReachPoints(forClip clipName: String) -> CGFloat {
+        let reach = ClipStore.shared.horizontalReach(named: clipName, packID: currentPackID)
+        let assetFacesLeft = (currentPack.manifest.rendering.defaultFacing == "left")
+        let normForward = assetFacesLeft ? reach.left : reach.right
+        let renderedWidth = windowHeight * 0.88 * PetPanel.canvasAspect * visualScaleForClipKey(clipName)
+        return normForward * renderedWidth
+    }
+
+    /// Conservative horizontal half-width (in screen points) covering both front & rear silhouette bounds of `clipName`.
+    func silhouetteHalfWidthPoints(forClip clipName: String) -> CGFloat {
+        let reach = ClipStore.shared.horizontalReach(named: clipName, packID: currentPackID)
+        let normMax = max(reach.left, reach.right)
+        let renderedWidth = windowHeight * 0.88 * PetPanel.canvasAspect * visualScaleForClipKey(clipName)
+        return normMax * renderedWidth
+    }
+
+    var currentSilhouetteHalfWidthPoints: CGFloat {
+        silhouetteHalfWidthPoints(forClip: state.clipKey ?? ClipSlot.idle.rawValue)
     }
 
     var isSleepingOnFloor: Bool {
@@ -287,11 +401,17 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     var isAvailableForSocialPlay: Bool {
         guard isOnDesktopFloor else { return false }
         switch state {
-        case .idle, .walk, .customAction:
+        case .idle, .walk, .customAction, .transition:
             return true
         default:
             return false
         }
+    }
+
+    /// True whenever the pet is on the desktop floor and can cleanly respond to an explicit user-triggered
+    /// or arrival social interaction (even if currently mid-transition, turning, running, or napping).
+    var isReadyForForcedSocialBeat: Bool {
+        isOnDesktopFloor || isSleepingOnFloor
     }
 
     var allowWindowPerching: Bool = true {
@@ -542,8 +662,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     private var pendingArrivalBanner: String?
     private var visitorElapsed: TimeInterval = 0
     private var visitorDeparting: Bool = false
-    /// Active dual-pet social rendezvous target (cleared on arrival or interruption).
+
+    /// Active dual-pet social rendezvous target (cleared once arrival braking begins or on cancellation).
     private var socialWalkTarget: (targetX: CGFloat, faceX: CGFloat, onArrived: (() -> Void)?)?
+    /// Pending arrival callback fired ONLY after the pet finishes its natural braking bridge (`walk_to_idle`) and settles cleanly into `.idle`.
+    private var pendingSocialArrival: (faceX: CGFloat, onArrived: (() -> Void)?)?
+    private var socialChaseRole: SocialChaseRole?
+    private var socialChaseReverseTimer: TimeInterval = 0
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultCenterObservers: [NSObjectProtocol] = []
 
@@ -891,9 +1016,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         if case .sleep = state {
             enterState(.idle(remaining: 7.0))
         }
-        if abs(facingX - footCenter.x) > 8 {
-            facingRight = facingX >= footCenter.x
-        }
+        faceToward(x: facingX)
     }
 
     func faceToward(x targetX: CGFloat) {
@@ -910,64 +1033,197 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     func clearSocialWalkTarget() {
         socialWalkTarget = nil
+        pendingSocialArrival = nil
+        socialChaseRole = nil
+        socialChaseReverseTimer = 0
     }
 
-    /// Walks smoothly on the desktop floor to `targetX`, then faces `faceX` and invokes `onArrived`.
-    func walkToMeet(targetX: CGFloat, faceX: CGFloat, onArrived: (() -> Void)? = nil) {
+    private func beginSocialArrivalBrake(_ social: (targetX: CGFloat, faceX: CGFloat, onArrived: (() -> Void)?)) {
+        socialWalkTarget = nil
+        pendingSocialArrival = (faceX: social.faceX, onArrived: social.onArrived)
+        // ALWAYS brake via non-urgent `enterState(.idle)` so `.walk` plays `walk_to_idle` and `.run` plays `run_to_walk -> walk_to_idle`!
+        enterState(.idle(remaining: 14.0))
+    }
+
+    private func completePendingSocialArrivalIfNeeded() {
+        guard let arrival = pendingSocialArrival else { return }
+        guard case .idle = state else { return }
+        pendingSocialArrival = nil
+        currentSpeedX = 0
+        faceToward(x: arrival.faceX)
+        arrival.onArrived?()
+    }
+
+    /// Moves on the desktop floor to `targetX` using ONLY real transition bridges and 1:1 Root-Motion locomotion
+    /// (ZERO drifting, ZERO hard cuts, ZERO teleporting!). Chooses `.run` (`idle_to_walk -> walk_to_run -> run`)
+    /// strictly when `absDx >= minRunMoveDistancePoints`; otherwise `.walk` (`idle_to_walk -> walk`), and predicts
+    /// exact braking distance (`walk_to_idle` / `run_to_walk -> walk_to_idle`) before invoking `onArrived`.
+    func walkToMeet(
+        targetX: CGFloat,
+        faceX: CGFloat,
+        preferRun: Bool = false,
+        onArrived: (() -> Void)? = nil
+    ) {
         guard !isHidden && !isAwayVisiting && !isBusyAirborne else {
             onArrived?()
             return
         }
+        socialChaseRole = nil
+        socialChaseReverseTimer = 0
+        pendingSocialArrival = nil
         let b = horizontalMovementBounds(for: attachedSurface)
         let clampedX = min(max(targetX, b.minX + 6), b.maxX - 6)
         let dx = clampedX - footCenter.x
-        if abs(dx) <= 24 * sizeScale {
+        let absDx = abs(dx)
+        if absDx <= 12 * sizeScale {
             socialWalkTarget = nil
-            if case .idle = state {
-                faceToward(x: faceX)
+            if state.postureHub == .locomotion {
+                beginSocialArrivalBrake((targetX: clampedX, faceX: faceX, onArrived: onArrived))
+            } else if case .transition(let cName, let cElapsed, let cDur, _, let cDir, let cV0, let cV1) = state, cName != "wall_climb_to_fall" {
+                pendingSocialArrival = (faceX: faceX, onArrived: onArrived)
+                state = .transition(
+                    clipName: cName,
+                    elapsed: cElapsed,
+                    duration: cDur,
+                    nextState: .idle(remaining: 14.0),
+                    moveDirection: cDir,
+                    startSpeed: cV0,
+                    endSpeed: cV1
+                )
             } else {
-                facingRight = faceX >= footCenter.x
-                enterState(.idle(remaining: 5.0))
+                if case .idle = state {
+                    faceToward(x: faceX)
+                    state = .idle(remaining: 14.0)
+                    onArrived?()
+                } else {
+                    pendingSocialArrival = (faceX: faceX, onArrived: onArrived)
+                    enterState(.idle(remaining: 14.0))
+                }
             }
-            onArrived?()
             return
         }
         let dir: CGFloat = dx >= 0 ? 1 : -1
-        let estDur = max(1.0, min(6.5, Double(abs(dx) / max(32, walkSpeed)) + 1.4))
         socialWalkTarget = (targetX: clampedX, faceX: faceX, onArrived: onArrived)
-        enterState(.walk(direction: dir, remaining: estDur, phase: 0))
+        let shouldRun = preferRun && hasClip(named: ClipSlot.run.rawValue) && absDx >= minRunMoveDistancePoints
+        if shouldRun {
+            let estDur = max(1.2, min(10.0, Double(absDx / max(100, runSpeed)) + 2.5))
+            enterState(.run(direction: dir, remaining: estDur, phase: 0, dustTimer: 0.16))
+        } else {
+            let estDur = max(1.4, min(16.0, Double(absDx / max(36, walkSpeed)) + 4.0))
+            // If ALREADY walking in the exact same direction (e.g. seamlessly continuing from `arrivingEdge`), stay in `.walk`!
+            if case .walk(let curDir, _, let curPhase, _, _, _, _) = state, curDir == dir {
+                state = .walk(direction: dir, remaining: estDur, phase: curPhase)
+                return
+            }
+            enterState(.walk(direction: dir, remaining: estDur, phase: 0))
+        }
     }
 
-    /// Plays the first available pure body-language social clip from `preferredClipNames` (O(N) scalable).
-    func performSocialClip(_ preferredClipNames: [String], faceX: CGFloat? = nil, holdIdleAfter: TimeInterval = 4.5) {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
+    /// Plays the first available pure body-language social clip from `preferredClipNames` (O(N) scalable) at
+    /// 100% natural 1.0x speed, strictly anchored in place (ZERO artificial sliding!). Non-looping one-shot clips
+    /// ALWAYS play their full natural duration; `loopDuration` applies strictly to looping clips.
+    /// Returns the total expected duration (including any real posture entry/exit bridges).
+    @discardableResult
+    func performSocialClip(
+        _ preferredClipNames: [String],
+        faceX: CGFloat? = nil,
+        holdIdleAfter: TimeInterval = 4.5,
+        loopDuration: TimeInterval? = nil,
+        bringToFront: Bool = false
+    ) -> TimeInterval {
+        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
         socialWalkTarget = nil
-        if let faceX, abs(faceX - footCenter.x) > 8 {
+        pendingSocialArrival = nil
+        socialChaseRole = nil
+        socialChaseReverseTimer = 0
+        if bringToFront {
+            panel.orderFrontRegardless()
+        }
+        if let faceX, abs(faceX - footCenter.x) > 8, state.postureHub == .seated {
             facingRight = faceX >= footCenter.x
         }
         guard let clipName = preferredClipNames.first(where: { ClipStore.shared.url(named: $0, packID: currentPackID) != nil }),
               let clipDur = ClipStore.shared.duration(named: clipName, packID: currentPackID) else {
             enterState(.idle(remaining: holdIdleAfter))
-            return
+            return 0.6
         }
 
         if clipName == ClipSlot.petted.rawValue {
-            enterState(.petted(elapsed: 0, duration: min(8.0, max(2.2, clipDur))))
-            return
+            let dur = min(9.5, max(2.2, clipDur))
+            enterState(.petted(elapsed: 0, duration: dur), urgent: state.postureHub == .seated)
+            return dur
         }
 
         let loopingSocialClips: Set<String> = ["pant_wag", "groom", "belly", "army_crawl"]
         let isLoop = loopingSocialClips.contains(clipName)
         let hub: PostureHub = (clipName == "belly" || clipName == "army_crawl") ? .lying : .seated
-        let dur: TimeInterval = isLoop
-            ? (clipName == "army_crawl" ? min(5.2, max(3.4, clipDur * 1.15)) : min(5.5, max(3.6, clipDur)))
-            : min(9.0, max(1.4, clipDur))
+        let dur: TimeInterval
+        if isLoop {
+            let defaultLoopDur = (clipName == "army_crawl")
+                ? min(4.2, max(2.8, clipDur))
+                : min(5.2, max(3.6, clipDur))
+            dur = loopDuration ?? defaultLoopDur
+        } else {
+            // Never truncate one-shot social animations (`sniff_greet`, `circle_sniff`, `paw_boop`, `play_bow`, `cautious_watch`, `head_bunt`)!
+            dur = min(9.5, max(1.4, clipDur))
+        }
 
-        let matchedCfg = currentPack.manifest.resolvedCustomActions.first(where: { $0.clip == clipName })
+        let matchedCfg = currentPack.manifest.resolvedCustomActions.first(where: { $0.id == clipName || $0.clip == clipName })
         let actionID = matchedCfg?.id ?? "social_\(clipName)"
         if clipName == "howl" {
             SoundPlayer.shared.playVoice(for: currentPack, volume: 0.56, minCooldown: 2.0)
         }
+
+        // Always play real posture/locomotion bridges when transitioning from locomotion, lying, or into a lying pose (`army_crawl`, `belly`).
+        let needsExitOrEntryBridge: Bool = {
+            if state.postureHub == .locomotion || state.postureHub == .lying { return true }
+            if case .transition = state { return true }
+            if let fk = state.clipKey,
+               ClipStore.shared.transitionClipName(from: fk, to: clipName, packID: currentPackID) != nil {
+                return true
+            }
+            if state.postureHub == .seated,
+               ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: clipName, packID: currentPackID) != nil {
+                return true
+            }
+            return false
+        }()
+        let entryBridgeDur: TimeInterval = {
+            guard needsExitOrEntryBridge else { return 0 }
+            var total: TimeInterval = 0
+            if case .run = state,
+               let r2w = ClipStore.shared.transitionClipName(from: ClipSlot.run.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID),
+               let d = ClipStore.shared.duration(named: r2w, packID: currentPackID) {
+                total += d
+            }
+            if state.postureHub == .locomotion,
+               let w2i = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.idle.rawValue, packID: currentPackID),
+               let d = ClipStore.shared.duration(named: w2i, packID: currentPackID) {
+                total += d
+            } else if let fk = state.clipKey, fk != ClipSlot.idle.rawValue,
+                      let ex = ClipStore.shared.transitionClipName(from: fk, to: ClipSlot.idle.rawValue, packID: currentPackID),
+                      let d = ClipStore.shared.duration(named: ex, packID: currentPackID) {
+                total += d
+            }
+            if let en = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: clipName, packID: currentPackID),
+               let d = ClipStore.shared.duration(named: en, packID: currentPackID) {
+                total += min(7.5, max(0.35, d))
+            }
+            return total
+        }()
+        let exitBridgeDur: TimeInterval = {
+            guard let b = ClipStore.shared.transitionClipName(from: clipName, to: ClipSlot.idle.rawValue, packID: currentPackID),
+                  let bd = ClipStore.shared.duration(named: b, packID: currentPackID) else { return 0 }
+            return min(7.5, max(0.35, bd))
+        }()
+
+        let alreadySameClip: Bool = {
+            if case .customAction(_, let curClip, _, _, _, _, _, _, _, _, _, _) = state, curClip == clipName {
+                return true
+            }
+            return false
+        }()
+
         enterState(.customAction(
             actionID: actionID,
             clipName: clipName,
@@ -981,23 +1237,37 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             faceInward: false,
             chainToSleepVariant: nil,
             chainProb: 0
-        ))
+        ), urgent: !needsExitOrEntryBridge)
+        if alreadySameClip {
+            canvasView.restartActiveVideo()
+        }
+
+        NSLog("[PawMate][Social] \(currentPackID) performSocialClip '\(clipName)' (dur=\(String(format: "%.2f", dur))s, bridge=\(String(format: "%.2f", entryBridgeDur))s)")
+        return entryBridgeDur + dur + exitBridgeDur
     }
 
-    func launchSocialChase(direction: CGFloat, duration: TimeInterval) {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
+    @discardableResult
+    func launchSocialChase(direction: CGFloat, duration: TimeInterval, role: SocialChaseRole = .leader) -> TimeInterval {
+        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
         socialWalkTarget = nil
+        pendingSocialArrival = nil
+        socialChaseRole = role
+        socialChaseReverseTimer = 0
         let dir: CGFloat = direction >= 0 ? 1 : -1
-        facingRight = dir > 0
-        enterState(.run(direction: dir, remaining: duration, phase: 0, dustTimer: 0.12))
+        zoomiesMidSpinCooldown = role == .leader ? 1.4 : 99.0
+        let entryDur = estimatedLocomotionEntryDuration(to: ClipSlot.run.rawValue)
+        // ALWAYS enter `.run` via real transition bridges (`idle_to_walk -> walk_to_run -> run`) — NEVER hard-cut!
+        enterState(.run(direction: dir, remaining: duration, phase: 0, dustTimer: 0.14))
+        return entryDur + duration
     }
 
     func startSocialNap(duration: TimeInterval, faceX: CGFloat) {
         guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
         socialWalkTarget = nil
-        if abs(faceX - footCenter.x) > 8 {
-            facingRight = faceX >= footCenter.x
-        }
+        pendingSocialArrival = nil
+        socialChaseRole = nil
+        socialChaseReverseTimer = 0
+        faceToward(x: faceX)
         enterState(.sleep(remaining: duration, zTimer: 4.0, variant: .curled))
     }
 
@@ -1500,6 +1770,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         let minRunway = customMinRunway ?? (140 * sizeScale)
         if spaceLeft < minRunway && spaceRight > spaceLeft { return 1 }
         if spaceRight < minRunway && spaceLeft > spaceRight { return -1 }
+        // Ambient companion magnetism: while a buddy is visiting on the same floor, stay in their neighborhood!
+        if let buddyX = companionMagnetXProvider?() {
+            let dx = buddyX - footCenter.x
+            if abs(dx) > 250 * sizeScale && Double.random(in: 0...1) < 0.82 {
+                return dx >= 0 ? 1 : -1
+            }
+        }
         return Bool.random() ? 1 : -1
     }
 
@@ -1795,35 +2072,33 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         if dir < 0 && footCenter.x <= bounds.minX + 10 { return }
         if dir > 0 && footCenter.x >= bounds.maxX - 10 { return }
 
-        let sprintThreshold: CGFloat = 185 * sizeScale
-        let walkThreshold: CGFloat = 68 * sizeScale
-        let keepRunThreshold: CGFloat = 110 * sizeScale
+        let sprintThreshold: CGFloat = max(240 * sizeScale, minRunMoveDistancePoints * 0.75)
+        let walkThreshold: CGFloat = max(72 * sizeScale, walkBrakeDistancePoints + 12 * sizeScale)
+        let keepRunThreshold: CGFloat = max(140 * sizeScale, runBrakeDistancePoints * 0.65)
 
-        if absDx > sprintThreshold && absDx < 950 * max(1.0, sizeScale) {
-            facingRight = dir > 0
-            if case .run(_, _, let phase, let dust) = state {
+        if absDx > sprintThreshold && absDx < 1100 * max(1.0, sizeScale) {
+            if case .run(let curDir, _, let phase, let dust) = state, curDir == dir {
                 state = .run(direction: dir, remaining: 0.8, phase: phase, dustTimer: dust)
             } else {
-                enterState(.run(direction: dir, remaining: 0.9, phase: 0, dustTimer: 0.08), urgent: true)
-                canvasView.spawnDustPuff(movingRight: dir > 0)
+                // ALWAYS use real bridges (`idle_to_walk -> walk_to_run -> run` or `walk_to_run -> run`)!
+                enterState(.run(direction: dir, remaining: 0.9, phase: 0, dustTimer: 0.08))
             }
         } else if absDx > walkThreshold && absDx <= sprintThreshold {
-            facingRight = dir > 0
-            if case .walk(_, _, let phase, _, _, _, _) = state {
+            if case .walk(let curDir, _, let phase, _, _, _, _) = state, curDir == dir {
                 state = .walk(direction: dir, remaining: 0.6, phase: phase)
-            } else if case .run(_, _, let phase, let dust) = state, absDx > keepRunThreshold {
+            } else if case .run(let curDir, _, let phase, let dust) = state, curDir == dir, absDx > keepRunThreshold {
                 state = .run(direction: dir, remaining: 0.4, phase: phase, dustTimer: dust)
             } else if case .run = state {
                 enterState(.walk(direction: dir, remaining: 0.8, phase: 0))
             } else {
-                enterState(.walk(direction: dir, remaining: 0.8, phase: 0), urgent: true)
+                // ALWAYS use real `idle_to_walk` bridge!
+                enterState(.walk(direction: dir, remaining: 0.8, phase: 0))
             }
         } else if absDx <= walkThreshold {
-            // Caught up to cursor -> sit and gaze up adorably
+            // Caught up to cursor -> cleanly decelerate via `run_to_walk -> walk_to_idle` / `walk_to_idle`!
             if case .walk = state {
                 enterState(.idle(remaining: 2.0))
             } else if case .run = state {
-                triggerBounce(intensity: 0.08)
                 enterState(.idle(remaining: 2.2))
             }
         }
@@ -2062,18 +2337,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 return min(maxSpeed, max(minSpeed, raw))
             }
             if fallback > 4.0 {
-                // Transition bridges: prevent vertical-hop spikes (e.g. 400+ pt/s during idle_to_walk)
-                // and mid-stride stalls during active locomotion bridges (`walk_to_run` / `run_to_walk`).
-                let u = dur > 0.05 ? CGFloat(min(1.0, max(0.0, t / dur))) : 0.5
+                // Transition bridges: prevent vertical-hop spikes (e.g. 400+ pt/s during idle_to_walk),
+                // and STRICTLY obey the embedded Root-Motion curve (`floorSpeed = 0`) on `idle_to_*` and `*_to_idle`
+                // so planted/seated paws NEVER drift or ice-skate across the floor!
                 let maxSpeed = max(fallback * 1.45, walkSpeed * 1.25)
-                if clipName.hasPrefix("idle_to_") {
-                    // Stay planted while rising (`u < 0.25`), then guarantee forward stepping into gait.
-                    let floorSpeed = u >= 0.32 ? (fallback * 0.68) : 0.0
-                    return min(maxSpeed, max(floorSpeed, raw))
-                } else if clipName.hasSuffix("_to_idle") {
-                    // Keep stepping smoothly while braking (`u < 0.42`), then allow clean zero-slip sit.
-                    let floorSpeed = u <= 0.40 ? (fallback * 0.65) : 0.0
-                    return min(maxSpeed, max(floorSpeed, raw))
+                if clipName.hasPrefix("idle_to_") || clipName.hasSuffix("_to_idle") {
+                    return min(maxSpeed, max(0.0, raw))
                 } else {
                     // Continuous locomotion-to-locomotion bridge (`walk_to_run`, `run_to_walk`)
                     return min(maxSpeed, max(fallback * 0.78, raw))
@@ -2194,17 +2463,58 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 nextCrossfadeDuration = 0.08
             }
             state = desired
+            completePendingSocialArrivalIfNeeded()
+            return
+        }
+
+        // If ALREADY playing a non-airborne transition bridge (e.g. `sleep_to_idle`, `walk_to_idle`, `idle_to_walk`),
+        // NEVER cut it mid-stride — simply redirect `nextState` so completion chains cleanly via multi-hop bridges!
+        if case .transition(let cName, let cElapsed, let cDur, _, let cDir, let cV0, let cV1) = state,
+           cName != "wall_climb_to_fall" {
+            state = .transition(
+                clipName: cName,
+                elapsed: cElapsed,
+                duration: cDur,
+                nextState: desired,
+                moveDirection: cDir,
+                startSpeed: cV0,
+                endSpeed: cV1
+            )
             return
         }
 
         let fromHub = state.postureHub
         let fromKey = state.clipKey
 
+        // Reversing walk direction cleanly without mid-stride mirror pop:
+        // Use dedicated `turn.mov` if available; otherwise brake via `walk_to_idle -> idle_to_walk -> walk`!
+        if case .walk(let curDir, _, _, _, _, _, _) = state,
+           case .walk(let newDir, let newRem, _, _, _, _, _) = desired,
+           curDir != newDir {
+            if ClipStore.shared.url(for: .turn, packID: currentPackID) != nil {
+                beginWallBumpTurn(fromDirection: curDir, toDirection: newDir, hardImpact: false, resumeWalkRemaining: max(1.6, newRem))
+                return
+            } else if let w2i = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.idle.rawValue, packID: currentPackID),
+                      let dur = ClipStore.shared.duration(named: w2i, packID: currentPackID) {
+                let m = transitionMotionParams(clipName: w2i, from: state, to: .idle(remaining: 0))
+                nextCrossfadeDuration = bridgeEntryCrossfadeDuration()
+                state = .transition(
+                    clipName: w2i,
+                    elapsed: 0,
+                    duration: min(7.5, max(0.35, dur)),
+                    nextState: desired,
+                    moveDirection: m.direction,
+                    startSpeed: m.startSpeed,
+                    endSpeed: m.endSpeed
+                )
+                return
+            }
+        }
+
         // Natural acceleration when launching `run` from a non-locomotion hub:
-        // - If BOTH `idle_to_walk` and `walk_to_run` exist (e.g. Zhumi), chain them directly:
+        // - If BOTH `idle_to_walk` and `walk_to_run` exist, chain them directly:
         //   idle -> idle_to_walk -> walk_to_run -> run.
         // - If ONLY `walk_to_run` exists, do a brief walk warm-up first.
-        // - If neither bridge exists (e.g. Bagel), enter `run.mov` immediately without a 6s walk detour!
         var resolvedTarget = desired
         if fromHub != .locomotion,
            case .run(let dir, let runRem, _, _) = desired {
@@ -2233,11 +2543,31 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             state = .transition(
                 clipName: bridgeName,
                 elapsed: 0,
-                duration: min(6.0, max(0.35, dur)),
+                duration: min(7.5, max(0.35, dur)),
                 nextState: resolvedTarget,
                 moveDirection: m.direction,
                 startSpeed: m.startSpeed,
                 endSpeed: m.endSpeed
+            )
+            return
+        }
+
+        // 3a-2) Decelerating out of `.run` toward any non-run target (e.g. `.idle`, seated social clip, `.sleep`):
+        // ALWAYS hop cleanly via `run_to_walk` -> (chains automatically into `walk_to_idle` -> target)!
+        if let fk = fromKey, fk == ClipSlot.run.rawValue, toKey != ClipSlot.run.rawValue,
+           let decelBridge = ClipStore.shared.transitionClipName(from: ClipSlot.run.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID),
+           let dur = ClipStore.shared.duration(named: decelBridge, packID: currentPackID) {
+            let curDir: CGFloat = facingRight ? 1.0 : -1.0
+            let v0 = abs(currentSpeedX) > 10 ? abs(currentSpeedX) : runSpeed
+            nextCrossfadeDuration = entryFade
+            state = .transition(
+                clipName: decelBridge,
+                elapsed: 0,
+                duration: min(7.5, max(0.35, dur)),
+                nextState: resolvedTarget,
+                moveDirection: curDir,
+                startSpeed: v0,
+                endSpeed: walkSpeed
             )
             return
         }
@@ -2251,7 +2581,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             state = .transition(
                 clipName: exitBridge,
                 elapsed: 0,
-                duration: min(6.0, max(0.35, dur)),
+                duration: min(7.5, max(0.35, dur)),
                 nextState: resolvedTarget,
                 moveDirection: m.direction,
                 startSpeed: m.startSpeed,
@@ -2287,7 +2617,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 state = .transition(
                     clipName: enterBridge,
                     elapsed: 0,
-                    duration: min(6.0, max(0.35, dur)),
+                    duration: min(7.5, max(0.35, dur)),
                     nextState: resolvedTarget,
                     moveDirection: m.direction,
                     startSpeed: m.startSpeed,
@@ -2315,6 +2645,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             nextCrossfadeDuration = (fromHub == resolvedTarget.postureHub) ? 0.16 : 0.24
         }
         state = resolvedTarget
+        completePendingSocialArrivalIfNeeded()
     }
 
     /// On autonomous endings, waits cleanly until the current looping video returns right to its canonical
@@ -2378,6 +2709,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             case .leapedOff:
                 return
             case .hitWall(let newDir):
+                if let social = socialWalkTarget {
+                    beginSocialArrivalBrake(social)
+                    return
+                }
                 if thenSleepDur > 0 {
                     // Reached the corner nest wall — curl right up to nap instead of bouncing back to screen center!
                     enterState(.sleep(remaining: thenSleepDur, zTimer: 2.2, variant: pickNaturalSleepVariant()))
@@ -2418,24 +2753,24 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
             let nextRem = remaining - dt
             if let social = socialWalkTarget {
-                let reachedTarget = abs(social.targetX - footCenter.x) <= 20 * sizeScale
-                    || (dir > 0 && footCenter.x >= social.targetX)
-                    || (dir < 0 && footCenter.x <= social.targetX)
-                    || nextRem <= 0
-                if reachedTarget {
-                    socialWalkTarget = nil
-                    enterState(.idle(remaining: 5.5))
-                    social.onArrived?()
+                // Predictive zero-snap braking: begin `walk_to_idle` at exact `walkBrakeDistancePoints` before `targetX`
+                // so the pet naturally decelerates via 1:1 Root-Motion and sits right at `targetX` with ZERO slide or snap!
+                let distToTarget = dir > 0 ? (social.targetX - footCenter.x) : (footCenter.x - social.targetX)
+                let brakeLead = walkBrakeDistancePoints + 6 * sizeScale
+                if distToTarget <= brakeLead || nextRem <= 0 {
+                    beginSocialArrivalBrake(social)
                     return
                 }
-            } else if let avoidXs = personalSpaceAvoidXProvider?(), !avoidXs.isEmpty, thenSleepDur == 0, jumpSurfID == nil {
-                // Keep natural personal space during free wandering so two pets never walk straight through each other
-                let tooClose = avoidXs.contains { ox in
-                    let ahead = dir > 0 ? (ox - footCenter.x) : (footCenter.x - ox)
-                    return ahead > 0 && ahead < 108 * sizeScale
+            } else if let avoidZones = personalSpaceAvoidXProvider?(), !avoidZones.isEmpty, thenSleepDur == 0, jumpSurfID == nil {
+                // Keep exact silhouette-based personal space during free wandering so pets never walk through each other
+                let myHalf = silhouetteHalfWidthPoints(forClip: ClipSlot.walk.rawValue)
+                let tooClose = avoidZones.contains { zone in
+                    let ahead = dir > 0 ? (zone.x - footCenter.x) : (footCenter.x - zone.x)
+                    let minGap = myHalf + zone.halfWidth + 14 * sizeScale
+                    return ahead > 0 && ahead < minGap
                 }
                 if tooClose {
-                    enterState(.idle(remaining: TimeInterval.random(in: 2.2...4.0)))
+                    enterState(.idle(remaining: TimeInterval.random(in: 1.6...3.0)))
                     return
                 }
             }
@@ -2558,9 +2893,60 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 looping: true,
                 fallback: runSpeed
             )
+            // Always preserve authentic 1:1 Root-Motion sprint speed (NEVER throttle horizontal speed during `.run`,
+            // which caused paw-slip slow-mo; natural passing overlap during tag chases is completely expected!).
+            if socialWalkTarget == nil, let chaseRole = socialChaseRole, let partner = socialChasePartnerProvider?() {
+                let dxToPartner = partner.x - footCenter.x
+                let aheadDist = dir > 0 ? dxToPartner : -dxToPartner
+                if chaseRole == .chaser {
+                    // If leader reversed behind us, react after ~0.22s and pivot cleanly to keep chasing!
+                    if aheadDist < -55 * sizeScale {
+                        socialChaseReverseTimer += dt
+                        if socialChaseReverseTimer >= 0.22 {
+                            socialChaseReverseTimer = 0
+                            let newDir: CGFloat = dxToPartner >= 0 ? 1 : -1
+                            if nextRem > 1.2, let turnDur = ClipStore.shared.duration(named: "run_turn", packID: currentPackID) {
+                                enterZoomieManeuver(clipName: "run_turn", fromDir: dir, toDir: newDir, duration: turnDur, resumeRunRemaining: nextRem)
+                            } else {
+                                facingRight = newDir > 0
+                                state = .run(direction: newDir, remaining: nextRem, phase: phase, dustTimer: dustTimer)
+                            }
+                            return
+                        }
+                    } else {
+                        socialChaseReverseTimer = 0
+                    }
+                } else if chaseRole == .leader {
+                    // Faster leader (e.g. Bagel) cheekily spins in place or pivots back when far ahead of slower chaser (e.g. Songshu)
+                    let behindGap = -aheadDist
+                    if behindGap > 340 * sizeScale && zoomiesMidSpinCooldown <= 0 && nextRem > 1.8 {
+                        zoomiesMidSpinCooldown = 2.4
+                        if let spinDur = ClipStore.shared.duration(named: "zoomie_spin", packID: currentPackID) {
+                            enterZoomieManeuver(clipName: "zoomie_spin", fromDir: dir, toDir: dir, duration: spinDur, resumeRunRemaining: nextRem)
+                            return
+                        } else if let turnDur = ClipStore.shared.duration(named: "run_turn", packID: currentPackID) {
+                            enterZoomieManeuver(clipName: "run_turn", fromDir: dir, toDir: -dir, duration: turnDur, resumeRunRemaining: nextRem)
+                            return
+                        }
+                    }
+                }
+            }
             let targetVx = dir * baseMag * zoomiesPaceSmoothed
             currentSpeedX += (targetVx - currentSpeedX) * min(1.0, CGFloat(dt) * 16.0)
             let nextX = footCenter.x + currentSpeedX * CGFloat(dt)
+
+            // Predictive social deceleration during `.run`: smoothly transition `run -> run_to_walk -> walk -> walk_to_idle`
+            // well before `targetX` (NEVER snap or hard-cut from full gallop to seated!).
+            if let social = socialWalkTarget {
+                let distToTarget = dir > 0 ? (social.targetX - footCenter.x) : (footCenter.x - social.targetX)
+                let runBrakeLead = runBrakeDistancePoints + 24 * sizeScale
+                if distToTarget <= runBrakeLead || nextRem <= 0 {
+                    canvasView.setActiveVideoRate(1.0)
+                    let remWalkDur = max(1.6, Double(max(0, distToTarget) / max(36, walkSpeed)) + 3.0)
+                    enterState(.walk(direction: dir, remaining: remWalkDur, phase: 0))
+                    return
+                }
+            }
 
             switch handleHorizontalSurfaceMotion(nextX: nextX, dir: &dir, isRunning: true) {
             case .leapedOff:
@@ -2568,6 +2954,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 return
             case .hitWall(let newDir):
                 canvasView.setActiveVideoRate(1.0)
+                if let social = socialWalkTarget {
+                    beginSocialArrivalBrake(social)
+                    return
+                }
                 if nextRem > 2.2, let turnDur = ClipStore.shared.duration(named: "run_turn", packID: currentPackID) {
                     enterZoomieManeuver(clipName: "run_turn", fromDir: -newDir, toDir: newDir, duration: turnDur, resumeRunRemaining: nextRem)
                     return
@@ -2622,6 +3012,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             let runTimeDone = nextRem <= 0 && (nearRunStrideSeam || nextRem <= -2.4)
 
             if finalWallBrake || runTimeDone {
+                socialChaseRole = nil
+                socialChaseReverseTimer = 0
                 canvasView.setActiveVideoRate(1.0)
                 zoomiesLeanSmoothed = 0.0
                 // Dogs love catching their breath with happy panting (`pant_wag`) after a big zoomies sprint!
@@ -2807,7 +3199,6 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             }
 
         case .customAction(let actionID, let clipName, let hub, let loops, let remaining, let actElapsed, let phase, let drainSec, let fallbackPose, let faceInward, let chainSleep, let chainProb):
-            // Support optional declarative ground locomotion for moving custom actions (e.g., crawling, rolling, scooting).
             if let cfg = currentPack.manifest.resolvedCustomActions.first(where: { $0.id == actionID }),
                let rawSpeed = cfg.moveSpeed, rawSpeed > 0.5 {
                 let liveClip = canvasView.activeVideoPlaybackTime(forClip: clipName)
@@ -2843,9 +3234,27 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 }
                 let dir: CGFloat = facingRight ? 1.0 : -1.0
                 let b = horizontalMovementBounds(for: attachedSurface)
-                let nextX = max(b.minX, min(b.maxX, footCenter.x + dir * spd * CGFloat(dt)))
+                var nextX = max(b.minX, min(b.maxX, footCenter.x + dir * spd * CGFloat(dt)))
+                // Prevent moving custom actions (e.g. Songshu's `army_crawl`) from crawling through a floor companion!
+                var hitPartnerStopLine = false
+                if let partner = partnerCollisionProvider?() {
+                    let ahead = dir > 0 ? (partner.x - footCenter.x) : (footCenter.x - partner.x)
+                    if ahead > 0 {
+                        let minGap = forwardReachPoints(forClip: clipName) + partner.halfWidth + 8 * sizeScale
+                        let stopX = partner.x - dir * minGap
+                        if (dir > 0 && nextX >= stopX) || (dir < 0 && nextX <= stopX) {
+                            nextX = (dir > 0) ? min(footCenter.x, stopX) : max(footCenter.x, stopX)
+                            hitPartnerStopLine = true
+                        }
+                    }
+                }
                 currentSpeedX = (nextX - footCenter.x) / max(0.001, CGFloat(dt))
                 footCenter.x = nextX
+                if hitPartnerStopLine {
+                    currentSpeedX = 0
+                    enterState(.idle(remaining: TimeInterval.random(in: 3.5...6.0)))
+                    return
+                }
             } else {
                 currentSpeedX = 0
             }
@@ -2929,7 +3338,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 state = .sleep(remaining: nextRem, zTimer: zTimer, variant: variant)
             }
 
-        case .transition(let clipName, let transElapsed, let transDuration, let nextState, var moveDir, let startSpeed, let endSpeed):
+        case .transition(let clipName, let transElapsed, let transDuration, var nextState, var moveDir, let startSpeed, let endSpeed):
             if moveDir != 0 {
                 facingRight = moveDir > 0
                 let liveClip = canvasView.activeVideoPlaybackTime(forClip: clipName)
@@ -2965,15 +3374,34 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                         case .leapedOff:
                             return
                         case .hitWall(let newDir):
-                            beginWallBumpTurn(
-                                fromDirection: prevDir,
-                                toDirection: newDir,
-                                hardImpact: abs(currentSpeedX) > (walkSpeed + runSpeed) * 0.5,
-                                resumeWalkRemaining: TimeInterval.random(in: 2.2...3.8)
-                            )
-                            return
+                            if let social = socialWalkTarget {
+                                socialWalkTarget = nil
+                                pendingSocialArrival = (faceX: social.faceX, onArrived: social.onArrived)
+                                currentSpeedX = 0
+                                nextState = .idle(remaining: 14.0)
+                            } else if pendingSocialArrival != nil || clipName.hasSuffix("_to_idle") {
+                                // Already decelerating into seated stop at screen edge — finish sitting cleanly!
+                                currentSpeedX = 0
+                            } else {
+                                beginWallBumpTurn(
+                                    fromDirection: prevDir,
+                                    toDirection: newDir,
+                                    hardImpact: abs(currentSpeedX) > (walkSpeed + runSpeed) * 0.5,
+                                    resumeWalkRemaining: TimeInterval.random(in: 2.2...3.8)
+                                )
+                                return
+                            }
                         case .moved:
-                            break
+                            if let social = socialWalkTarget, clipName != "walk_to_idle" {
+                                // If we enter braking range during an active bridge (e.g. `idle_to_walk` or `run_to_walk`),
+                                // NEVER hard-cut! Redirect `nextState` to `.idle` so completion seamlessly chains `walk_to_idle`!
+                                let distToTarget = moveDir > 0 ? (social.targetX - footCenter.x) : (footCenter.x - social.targetX)
+                                if distToTarget <= walkBrakeDistancePoints + 6 * sizeScale {
+                                    socialWalkTarget = nil
+                                    pendingSocialArrival = (faceX: social.faceX, onArrived: social.onArrived)
+                                    nextState = .idle(remaining: 14.0)
+                                }
+                            }
                         }
                     }
                 }
@@ -3087,6 +3515,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                         nextBridgeName = direct
                     } else if arrived == ClipSlot.idle.rawValue && tk == ClipSlot.run.rawValue {
                         nextBridgeName = ClipStore.shared.transitionClipName(from: ClipSlot.idle.rawValue, to: ClipSlot.walk.rawValue, packID: currentPackID)
+                    } else if arrived == ClipSlot.walk.rawValue && nextState.postureHub != .locomotion {
+                        nextBridgeName = ClipStore.shared.transitionClipName(from: ClipSlot.walk.rawValue, to: ClipSlot.idle.rawValue, packID: currentPackID)
                     } else {
                         nextBridgeName = nil
                     }
@@ -3100,6 +3530,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                             nextMoveDir = toLoco.direction
                             nextV0 = walkSpeed
                             nextV1 = toLoco.speed
+                        } else if arrived == ClipSlot.walk.rawValue,
+                                  ClipStore.shared.rootMotionCurve(named: bridge, packID: currentPackID) != nil {
+                            // Braking out of walk (`run_to_walk -> walk_to_idle` or `idle_to_walk -> walk_to_idle`):
+                            // preserve exact forward Root-Motion direction so paws stay 1:1 locked while stopping!
+                            nextMoveDir = (moveDir != 0) ? moveDir : (facingRight ? 1.0 : -1.0)
+                            nextV0 = abs(currentSpeedX) > 10 ? abs(currentSpeedX) : walkSpeed
+                            nextV1 = 0
                         } else if let toLoco = locomotionMetrics(for: nextState) {
                             facingRight = toLoco.direction > 0
                             if ClipStore.shared.rootMotionCurve(named: bridge, packID: currentPackID) != nil {
@@ -3112,7 +3549,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                         state = .transition(
                             clipName: bridge,
                             elapsed: 0,
-                            duration: min(6.0, max(0.35, bridgeDur)),
+                            duration: min(7.5, max(0.35, bridgeDur)),
                             nextState: nextState,
                             moveDirection: nextMoveDir,
                             startSpeed: nextV0,
@@ -3160,6 +3597,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 let isDirectShift = !startsPixelLockedFromIdle && !isSoftTreatEntry && ((nextKey == ClipSlot.ipad.rawValue) || (arrivedKey != nextKey && nextKey != nil))
                 nextCrossfadeDuration = isSoftTreatEntry ? 0.14 : (isDirectShift ? 0.24 : 0.05)
                 state = nextState
+                completePendingSocialArrivalIfNeeded()
             } else {
                 state = .transition(
                     clipName: clipName,
@@ -3710,15 +4148,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
         case .leavingEdge(let dir, let phase):
             facingRight = dir > 0
-            let targetMag = max(
-                walkSpeed * 1.24,
-                rootMotionTargetSpeed(
-                    clipName: ClipSlot.walk.rawValue,
-                    elapsed: phase,
-                    duration: nil,
-                    looping: true,
-                    fallback: walkSpeed * 1.24
-                ) * 1.15
+            // Exact 1:1 Root-Motion lock while walking off-screen (ZERO artificial speed boost / sliding!)
+            let targetMag = rootMotionTargetSpeed(
+                clipName: ClipSlot.walk.rawValue,
+                elapsed: phase,
+                duration: nil,
+                looping: true,
+                fallback: walkSpeed
             )
             currentSpeedX += (dir * targetMag - currentSpeedX) * min(1.0, CGFloat(dt) * 18.0)
             footCenter.x += currentSpeedX * CGFloat(dt)
@@ -3740,15 +4176,13 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
         case .arrivingEdge(let dir, let targetX, let phase, let greetOnArrival):
             facingRight = dir > 0
-            let targetMag = max(
-                walkSpeed * 1.02,
-                rootMotionTargetSpeed(
-                    clipName: ClipSlot.walk.rawValue,
-                    elapsed: phase,
-                    duration: nil,
-                    looping: true,
-                    fallback: walkSpeed * 1.02
-                )
+            // Exact 1:1 Root-Motion lock while walking onto screen (ZERO artificial floor boost / sliding!)
+            let targetMag = rootMotionTargetSpeed(
+                clipName: ClipSlot.walk.rawValue,
+                elapsed: phase,
+                duration: nil,
+                looping: true,
+                fallback: walkSpeed
             )
             currentSpeedX += (dir * targetMag - currentSpeedX) * min(1.0, CGFloat(dt) * 18.0)
             footCenter.x += currentSpeedX * CGFloat(dt)
@@ -3757,9 +4191,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 || (dir < 0 && footCenter.x <= targetX)
                 || phase >= 12.0
             if reached {
-                footCenter.x = targetX
-                currentSpeedX = 0
-                enterState(.idle(remaining: TimeInterval.random(in: 3.5...6.0)))
+                // Seamlessly stay on the active `walk.mov` clip (ZERO hard-cut to seated `.idle` and ZERO snap!),
+                // let `onVisitorArrivedOnScreen` continue walking straight to the resident if needed, or smoothly
+                // decelerate via `walk_to_idle` if staying right here!
+                state = .walk(direction: dir, remaining: 0.6, phase: phase)
                 if greetOnArrival {
                     if let banner = pendingArrivalBanner {
                         pendingArrivalBanner = nil
@@ -3772,6 +4207,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     }
                     SoundPlayer.shared.playVoice(for: currentPack, volume: 0.42, minCooldown: 2.0)
                     onVisitorArrivedOnScreen?(footCenter.x)
+                }
+                if socialWalkTarget == nil && pendingSocialArrival == nil, case .walk = state {
+                    enterState(.idle(remaining: TimeInterval.random(in: 3.5...6.0)))
                 }
             } else {
                 let speedFactor = Double(abs(currentSpeedX) / max(1, walkSpeed))
@@ -4611,8 +5049,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             onVisitorInteraction?(.pet)
             return
         }
-        cycleToNextPetPack()
-        menuProvider?.syncPackPreference()
+        // Never switch pets on double-click (avoids accidental swaps when poking/playing).
+        petDidTap()
+        triggerBounce(intensity: 0.14)
+        canvasView.spawnHeartParticles(count: 4)
     }
 
     func petDidBeginDrag(atScreenPoint point: NSPoint) {

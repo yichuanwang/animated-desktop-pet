@@ -44,8 +44,8 @@
     ]
   },
   "behavior": {
-    "baseWalkSpeed": 78,
-    "baseRunSpeed": 198,
+    "baseWalkSpeed": 72,
+    "baseRunSpeed": 165,
     "sleepPressureBias": -0.08,
     "crepuscularHours": [
       [
@@ -103,7 +103,11 @@
     "runStrideCount": 3,
     "fullHeightClips": [],
     "clipScales": {},
-    "clipOffsetsY": {}
+    "clipOffsetsY": {},
+    "fullHeightRootMotionMult": {
+      "walk": 0.78,
+      "run": 0.8
+    }
   },
   "schemaVersion": 2,
   "id": "songshu",

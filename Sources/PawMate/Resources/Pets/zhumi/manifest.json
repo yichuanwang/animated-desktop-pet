@@ -152,7 +152,9 @@
       "step_up",
       "step_down",
       "sniff_greet",
-      "paw_boop"
+      "paw_boop",
+      "cautious_watch",
+      "head_bunt"
     ],
     "fullHeightOffsetY": -0.070,
     "walkSecondarySeamTime": 1.33,
@@ -189,6 +191,8 @@
       "step_down": 1.16,
       "sniff_greet": 1.16,
       "paw_boop": 1.16,
+      "cautious_watch": 1.16,
+      "head_bunt": 1.16,
       "turn": 1.30
     },
     "clipOffsetsY": {

@@ -90,6 +90,48 @@ struct AlphaHitMask {
     let width: Int
     let height: Int
     let pixels: [UInt8]
+    /// Horizontal opaque silhouette reach left/right of canvas center (`0.0...0.5` of canvas width).
+    let leftReachRatio: CGFloat
+    let rightReachRatio: CGFloat
+
+    init(width: Int, height: Int, pixels: [UInt8]) {
+        self.width = width
+        self.height = height
+        self.pixels = pixels
+
+        var minColSolid = width
+        var maxColSolid = -1
+        var minColAny = width
+        var maxColAny = -1
+        if width > 0 && height > 0 && pixels.count >= width * height {
+            for x in 0..<width {
+                var colCount = 0
+                for y in 0..<height {
+                    if pixels[y * width + x] > 0 {
+                        colCount += 1
+                    }
+                }
+                if colCount >= 1 {
+                    if x < minColAny { minColAny = x }
+                    if x > maxColAny { maxColAny = x }
+                }
+                if colCount >= 2 {
+                    if x < minColSolid { minColSolid = x }
+                    if x > maxColSolid { maxColSolid = x }
+                }
+            }
+        }
+        let xMin = (minColSolid <= maxColSolid) ? minColSolid : minColAny
+        let xMax = (minColSolid <= maxColSolid) ? maxColSolid : maxColAny
+        if xMin <= xMax && width > 0 {
+            let wf = CGFloat(width)
+            self.leftReachRatio = min(0.5, max(0.08, 0.5 - CGFloat(xMin) / wf))
+            self.rightReachRatio = min(0.5, max(0.08, CGFloat(xMax + 1) / wf - 0.5))
+        } else {
+            self.leftReachRatio = 0.34
+            self.rightReachRatio = 0.34
+        }
+    }
 
     /// Pixel-exact hit test when `padNormX == 0 && padNormY == 0`; when padding > 0
     /// (e.g. hover hysteresis in click-through mode), checks a tight elliptical radius around the point.

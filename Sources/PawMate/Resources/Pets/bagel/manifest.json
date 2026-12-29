@@ -45,8 +45,8 @@
     ]
   },
   "behavior": {
-    "baseWalkSpeed": 94,
-    "baseRunSpeed": 245,
+    "baseWalkSpeed": 105,
+    "baseRunSpeed": 285,
     "sleepPressureBias": -0.08,
     "crepuscularHours": [
       [
@@ -101,9 +101,9 @@
       "run": 0.028,
       "land": 0.026
     },
-    "runStrideCount": 5,
+    "runStrideCount": 3,
     "fullHeightRootMotionMult": {
-      "run": 0.78
+      "run": 0.8
     },
     "fullHeightClips": [],
     "clipScales": {},

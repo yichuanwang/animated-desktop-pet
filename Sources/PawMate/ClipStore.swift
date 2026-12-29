@@ -206,6 +206,23 @@ final class ClipStore {
         motionCurves[cacheKey(name: name, packID: packID)]
     }
 
+    /// Returns the peak opaque horizontal reach (`left`, `right` in `0.0...0.5` of canvas width from horizontal center)
+    /// measured directly from the clip's alpha masks. Automatically adapts to every built-in and custom Pet Pack
+    /// with zero extra video decoding so face-to-face social interactions never overlap bodies.
+    func horizontalReach(named name: String, packID: String) -> (left: CGFloat, right: CGFloat) {
+        let key = cacheKey(name: name, packID: packID)
+        guard let seq = hitMaskSequences[key], !seq.isEmpty else {
+            return (left: 0.34, right: 0.34)
+        }
+        var maxLeft: CGFloat = 0.14
+        var maxRight: CGFloat = 0.14
+        for mask in seq {
+            maxLeft = max(maxLeft, mask.leftReachRatio)
+            maxRight = max(maxRight, mask.rightReachRatio)
+        }
+        return (left: maxLeft, right: maxRight)
+    }
+
     /// Returns instantaneous horizontal ground speed (`pt/s`) scaled to the clip's exact on-screen
     /// `renderedVideoHeight` (`windowHeight * 0.88 * visualScale`), guaranteeing 1:1 zero-slip paw lock!
     func rootMotionSpeed(
