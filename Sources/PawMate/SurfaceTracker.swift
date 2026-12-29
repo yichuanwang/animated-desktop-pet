@@ -52,7 +52,7 @@ final class SurfaceTracker {
 
     private(set) var surfaces: [Surface] = []
     private let ownPID = ProcessInfo.processInfo.processIdentifier
-    private let scanQueue = DispatchQueue(label: "com.personal.ZhumiPet.surfaceScan", qos: .utility)
+    private let scanQueue = DispatchQueue(label: "com.personal.PawMate.surfaceScan", qos: .utility)
     private var isAsyncScanInFlight = false
 
     /// Height of the primary display (origin == .zero in AppKit). Used for exact CG <-> AppKit Y-flip across ALL displays.

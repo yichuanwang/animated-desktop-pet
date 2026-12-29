@@ -123,7 +123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         guard let engine else { return }
         let ui = engine.currentPack.manifest.ui
-        if let sym = NSImage(systemSymbolName: ui.statusBarSymbol, accessibilityDescription: engine.currentPack.manifest.shortName) {
+        if let sym = NSImage(systemSymbolName: ui.statusBarSymbol, accessibilityDescription: "萌爪桌宠") {
             sym.isTemplate = true
             button.image = sym
             button.title = ""
@@ -132,9 +132,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.title = ui.statusBarEmoji
         }
         if let awayStatus = visitCoordinator?.outgoingStatusSummary {
-            button.toolTip = "\(engine.currentPack.manifest.shortName) · \(awayStatus)"
+            button.toolTip = "萌爪桌宠 · \(awayStatus)"
         } else {
-            button.toolTip = "\(engine.currentPack.manifest.shortName)桌宠"
+            button.toolTip = "萌爪桌宠"
         }
         button.appearsDisabled = engine.isHidden || (visitCoordinator?.isResidentAway ?? false)
     }

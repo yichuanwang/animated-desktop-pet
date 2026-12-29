@@ -1126,7 +1126,7 @@ final class PetCanvasView: NSView {
 
     private func computeReleaseVelocity(at now: TimeInterval) -> CGVector {
         guard let last = dragSamples.last else { return .zero }
-        // If user paused holding Zhumi still for >85ms before releasing, drop straight down (no stale slingshot!)
+        // If user paused holding the pet still for >85ms before releasing, drop straight down (no stale slingshot!)
         let idleBeforeRelease = now - last.time
         guard idleBeforeRelease <= 0.085 else { return .zero }
 

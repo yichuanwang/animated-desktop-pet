@@ -82,7 +82,7 @@ final class ClipStore {
     private var clipDurations: [String: TimeInterval] = [:]
     private var hitMaskSequences: [String: [AlphaHitMask]] = [:]
     private var motionCurves: [String: RootMotionCurve] = [:]
-    private let maskQueue = DispatchQueue(label: "com.personal.ZhumiPet.hitMasks", qos: .utility)
+    private let maskQueue = DispatchQueue(label: "com.personal.PawMate.hitMasks", qos: .utility)
     private var reloadGeneration: Int = 0
 
     private init() {

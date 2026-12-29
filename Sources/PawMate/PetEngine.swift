@@ -435,9 +435,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     /// Always-On Mouse Click-Through Mode (optional menu toggle, OFF by default):
     /// - When OFF (default): direct left-drag, click, pet, and right-click ALWAYS work normally;
-    ///   while you're actively typing (`keyDown` within 3.5s) and Zhumi is over the bottom input zone or near cursor,
-    ///   she automatically fades to 24% & clicks through; holding `⌥ Option` over her also temporarily clicks through.
-    /// - When ON: hovering near Zhumi always fades & clicks through; hold `⌥ Option` to grab/click/right-click her.
+    ///   while you're actively typing (`keyDown` within 3.5s) and the pet is over the bottom input zone or near cursor,
+    ///   it automatically fades to 24% & clicks through; holding `⌥ Option` over it also temporarily clicks through.
+    /// - When ON: hovering near the pet always fades & clicks through; hold `⌥ Option` to grab/click/right-click it.
     var alwaysClickThroughEnabled: Bool = false {
         didSet {
             if !alwaysClickThroughEnabled {
@@ -672,7 +672,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     private var workspaceObservers: [NSObjectProtocol] = []
     private var defaultCenterObservers: [NSObjectProtocol] = []
 
-    // Real-Zhumi head/chin scratch hover detector (gentle cursor petting)
+    // Head/chin scratch hover detector (gentle cursor petting)
     private var lastHoverMouse: NSPoint = .zero
     private var headRubAccum: TimeInterval = 0
     private var headRubCooldown: TimeInterval = 0
@@ -1549,7 +1549,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         if let preferred = preferredDir {
             dir = preferred >= 0 ? 1 : -1
         } else {
-            // Preserve Zhumi's current facing direction whenever that side has comfortable horizontal clearance
+            // Preserve the pet's current facing direction whenever that side has comfortable horizontal clearance
             // so `perch -> perch_to_idle -> jump_down` NEVER snaps with a 180° horizontal mirror flip!
             let currentDir: CGFloat = facingRight ? 1 : -1
             let clearanceAhead = currentDir > 0 ? spaceRight : spaceLeft
@@ -1983,7 +1983,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
     }
 
-    /// Inspired by real Zhumi's favorite head/chin scratches: gently rubbing cursor over her head makes her squint happily!
+    /// Gentle head/chin scratch detector: softly rubbing cursor over the pet's head triggers a happy squint!
     private func evaluateHeadScratchHover(dt: TimeInterval) {
         let mouse = NSEvent.mouseLocation
         defer { lastHoverMouse = mouse }
@@ -2382,7 +2382,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     /// Single source of truth for horizontal movement bounds of `footCenter.x`.
     /// Cat nose/tail extend up to ±0.45 * windowWidth from `footCenter.x`, so screen edges enforce
-    /// `0.46 * windowWidth + 4pt` padding so Zhumi NEVER walks off-screen before turning back!
+    /// `0.46 * windowWidth + 4pt` padding so the pet NEVER walks off-screen before turning back!
     private func horizontalMovementBounds(for surface: Surface?) -> (minX: CGFloat, maxX: CGFloat) {
         let screen = activeScreen
         let vf = screen.visibleFrame
@@ -4020,7 +4020,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
         case .wallClimb(let onRightWall, let climbElapsed, var slideVy):
             // Real head-down feline vertical screen-edge climb:
-            // High up on the screen edge, Zhumi scrambles briskly downward (`~175 pt/s`, matched to 1.95s 60fps
+            // High up on the screen edge, the pet scrambles briskly downward (`~175 pt/s`, matched to 1.95s 60fps
             // `wall_climb.mov`). Still HIGH above the floor (~355pt / ~38% up the screen — ~2x body lengths!),
             // she stops crawling, anchors her hind claws, reaches her front paws far downward, elongates her
             // spine, and pushes off the wall in a true feline jump (`wall_climb_to_fall -> fall -> land`)!
@@ -4036,7 +4036,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             footCenter.x += (wallFootX - footCenter.x) * min(1.0, dtF * 24.0)
             facingRight = onRightWall
 
-            // Locked to brisk 1.95s 60fps planted-paw scramble cadence so every gripping paw drives Zhumi swiftly down!
+            // Locked to brisk 1.95s 60fps planted-paw scramble cadence so every gripping paw drives the pet swiftly down!
             let stepCadence = 1.0 + 0.14 * CGFloat(sin(climbElapsed * 19.4))
             let targetVy = -175.0 * sizeScale * stepCadence
             slideVy += (targetVy - slideVy) * min(1.0, dtF * 14.0)
@@ -4557,7 +4557,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     /// Feline corner-nesting instinct: real cats prefer cozy corners over the middle of a room.
-    /// Before curling up to sleep on the screen floor/dock, if Zhumi is in the middle 56% (where app input boxes live),
+    /// Before curling up to sleep on the screen floor/dock, if the pet is in the middle 56% (where app input boxes live),
     /// she strolls over to the nearest bottom-left or bottom-right corner first, then curls up to nap.
     private func beginCornerNap(duration: TimeInterval) {
         let onFloorOrDock = (attachedSurface == nil || attachedSurface?.kind == .screenFloor || attachedSurface?.kind == .dock)
@@ -4585,7 +4585,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private func faceMouseGentlyIfClose() {
         guard !isGhostActive else { return }
-        // In video mode Zhumi's curled tail is asymmetric — instant 1-frame horizontal mirror flips
+        // In video mode the curled tail is asymmetric — instant 1-frame horizontal mirror flips
         // on mouse crossings look like a flicker; keep gentle sprite mouse-tracking for sprite skins only.
         if ClipStore.shared.url(for: .idle, packID: currentPackID) != nil { return }
         let mouse = NSEvent.mouseLocation
