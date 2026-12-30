@@ -659,6 +659,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     private var isPausedForSleep = false
     private(set) var isHidden: Bool = false
+    private(set) var isTornDown: Bool = false
     private var isGhostActive: Bool = false
     private var ghostAlpha: CGFloat = 1.0
 
@@ -732,6 +733,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     func start() {
+        guard !isTornDown else { return }
         panel.orderFrontRegardless()
         startTickTimer()
     }
@@ -743,11 +745,21 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     /// Cleanly tears down a transient visitor engine so zero observers, DisplayLinks, or AVPlayers leak.
     func teardown() {
+        guard !isTornDown else { return }
+        isTornDown = true
         onEdgeExitComplete = nil
         pendingWalkOutAfterFloor = nil
+        onVisitorArrivedOnScreen = nil
+        onVisitorInteraction = nil
+        onRequestSocialFarewell = nil
+        onVisitorRequestContextMenu = nil
+        onVisitorDeparted = nil
+        residentFootCenterProvider = nil
+        socialWalkTarget = nil
+        pendingSocialArrival = nil
         stopTickTimer()
         removeObservers()
-        canvasView.resetVideoCache()
+        canvasView.shutdown()
         canvasView.interactionDelegate = nil
         panel.orderOut(nil)
         panel.close()
@@ -944,6 +956,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     /// Walks the pet smoothly IN from outside the specified screen edge onto the desktop floor.
     func beginWalkInFromVisit(fromRight: Bool, targetX: CGFloat? = nil, bannerText: String? = nil) {
+        guard !isTornDown else { return }
         isAwayVisiting = false
         isHidden = false
         isGhostActive = false
@@ -1013,12 +1026,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     /// Resident greets an arriving LAN visitor purely via body language (wakes gently and faces visitor;
     /// full mutual approach & nose-to-nose sniff is orchestrated by `SocialChoreographer`).
     func greetVisitor(at visitorX: CGFloat) {
-        guard !isVisitor && !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
+        guard !isTornDown && !isVisitor && !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
         wakeSilentlyForSocial(facingX: visitorX)
     }
 
     func wakeSilentlyForSocial(facingX: CGFloat) {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
+        guard !isTornDown && !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
         if case .sleep = state {
             enterState(.idle(remaining: 7.0))
         }
@@ -1070,7 +1083,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         preferRun: Bool = false,
         onArrived: (() -> Void)? = nil
     ) {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else {
+        guard !isTornDown && !isHidden && !isAwayVisiting && !isBusyAirborne else {
             onArrived?()
             return
         }
@@ -1137,7 +1150,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         loopDuration: TimeInterval? = nil,
         bringToFront: Bool = false
     ) -> TimeInterval {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
+        guard !isTornDown && !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
         socialWalkTarget = nil
         pendingSocialArrival = nil
         socialChaseRole = nil
@@ -1254,7 +1267,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
 
     @discardableResult
     func launchSocialChase(direction: CGFloat, duration: TimeInterval, role: SocialChaseRole = .leader) -> TimeInterval {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
+        guard !isTornDown && !isHidden && !isAwayVisiting && !isBusyAirborne else { return 0 }
         socialWalkTarget = nil
         pendingSocialArrival = nil
         socialChaseRole = role
@@ -1268,7 +1281,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     func startSocialNap(duration: TimeInterval, faceX: CGFloat) {
-        guard !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
+        guard !isTornDown && !isHidden && !isAwayVisiting && !isBusyAirborne else { return }
         socialWalkTarget = nil
         pendingSocialArrival = nil
         socialChaseRole = nil
@@ -1281,7 +1294,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     /// - `.pet`: plays `petted.mov` (blissful squinting eyes & cheek nuzzle) + soft natural voice
     /// - `.feed`: plays the pack's species treat clip (`eat_fish.mov` for cats, `eat_bone.mov` for dogs) + soft natural voice
     func receiveHostTreat(kind: VisitInteractionKind) {
-        guard isVisitor && !visitorDeparting else { return }
+        guard !isTornDown && isVisitor && !visitorDeparting else { return }
         socialWalkTarget = nil
 
         let canPlaySeatedBehavior: Bool = {
@@ -1372,7 +1385,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     /// Sends a visiting pet walking smoothly off the nearest screen edge (after an optional silent farewell gesture),
     /// then notifies `onVisitorDeparted`.
     func departVisitorNow(bannerText: String? = nil) {
-        guard isVisitor && !visitorDeparting else { return }
+        guard !isTornDown && isVisitor && !visitorDeparting else { return }
         visitorDeparting = true
         socialWalkTarget = nil
         let walkOut: () -> Void = { [weak self] in
@@ -1835,7 +1848,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     // MARK: - Main VSync Loop (120Hz ProMotion / 60Hz DisplayLink)
 
     private func tick(timestamp: CFTimeInterval) {
-        guard !isPausedForSleep && !isHidden && !isAwayVisiting else { return }
+        guard !isTornDown && !isPausedForSleep && !isHidden && !isAwayVisiting else { return }
 
         let dt: TimeInterval
         if lastTickTime > 0 {
@@ -1900,6 +1913,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         }
 
         stepState(dt: dt)
+        // `stepState` can finish an edge walk-out and call `teardown()` (for visitors) or set
+        // `isAwayVisiting = true` (for resident). Bail out immediately so we NEVER spawn a zombie
+        // AVURLAsset / AVPlayerLooper onto a torn-down or hidden panel!
+        guard !isTornDown && !isPausedForSleep && !isHidden && !isAwayVisiting else { return }
         trackLiveFloorHeight(dt: dt)
         renderCurrentFrame(dt: dt)
         // Run AFTER renderCurrentFrame so `panel.frame` and `visibleLayer.transform` are 0-frame-lagged
@@ -4811,6 +4828,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if let curved = rc.evalScaleCurve(for: clipName, at: u) {
                 return curved
             }
+            if let explicitScale = rc.clipScales[clipName] {
+                return CGFloat(explicitScale)
+            }
             let parts = clipName.components(separatedBy: "_to_")
             if parts.count == 2 {
                 let s0 = visualScaleForClipKey(parts[0])
@@ -4832,6 +4852,7 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     }
 
     private func renderCurrentFrame(dt: TimeInterval) {
+        guard !isTornDown else { return }
         let pose = currentPoseForRender()
         let videoClipName = state.clipKey
         let usingVideo = videoClipName.flatMap { ClipStore.shared.url(named: $0, packID: currentPackID) } != nil

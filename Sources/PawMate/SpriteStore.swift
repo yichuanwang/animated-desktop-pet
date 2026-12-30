@@ -230,8 +230,7 @@ final class SpriteStore {
         if let packMap = images[packID] {
             return packMap[pose] ?? packMap[.idle] ?? packMap.values.first
         }
-        let fallbackID = PetPackStore.shared.defaultPack.id
-        return images[fallbackID]?[pose] ?? images[fallbackID]?[.idle]
+        return nil
     }
 
     func hitTest(

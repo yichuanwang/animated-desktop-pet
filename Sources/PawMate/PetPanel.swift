@@ -64,15 +64,26 @@ final class PetCanvasView: NSView {
         var clipName: String?
         var loops: Bool = true
         var readyObserver: NSKeyValueObservation?
+        var readyTimeoutWorkItem: DispatchWorkItem?
+        var itemStatusObserver: NSKeyValueObservation?
+        var looperStatusObserver: NSKeyValueObservation?
         var isFadingOut: Bool = false
 
         func teardown() {
+            readyTimeoutWorkItem?.cancel()
+            readyTimeoutWorkItem = nil
             readyObserver?.invalidate()
             readyObserver = nil
-            player?.pause()
-            player?.removeAllItems()
+            itemStatusObserver?.invalidate()
+            itemStatusObserver = nil
+            looperStatusObserver?.invalidate()
+            looperStatusObserver = nil
+            // Disable AVPlayerLooper BEFORE mutating/clearing the player queue so it never
+            // re-enqueues or leaks a failed item during teardown.
             looper?.disableLooping()
             looper = nil
+            player?.pause()
+            player?.removeAllItems()
             player = nil
             url = nil
             clipName = nil
@@ -105,6 +116,9 @@ final class PetCanvasView: NSView {
     private var standbyDeck: VideoDeck { decks[1 - activeDeckIndex] }
 
     private var assetCache: [URL: AVURLAsset] = [:]
+    private var assetCacheOrder: [URL] = []
+    private static let maxCachedAssets = 16
+    private var isShutDown: Bool = false
     private var targetVideoURL: URL?
     private var targetVideoLoops: Bool = true
     private var showingSprite: Bool = true
@@ -143,6 +157,10 @@ final class PetCanvasView: NSView {
     }
 
     required init?(coder: NSCoder) { fatalError() }
+
+    deinit {
+        resetVideoCache()
+    }
 
     private func setupLayers() {
         guard let root = layer else { return }
@@ -388,15 +406,23 @@ final class PetCanvasView: NSView {
 
     // MARK: - Video Control & Loop-Seam Inspection
 
+    func shutdown() {
+        isShutDown = true
+        nameBadgeFadeWorkItem?.cancel()
+        nameBadgeFadeWorkItem = nil
+        resetVideoCache()
+    }
+
     func resetVideoCache() {
         transitionGeneration += 1
         targetVideoURL = nil
         activeVideoClipName = nil
         showingSprite = true
-        assetCache.removeAll()
         for deck in decks {
             deck.teardown()
         }
+        assetCache.removeAll()
+        assetCacheOrder.removeAll()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         spriteLayer.removeAllAnimations()
@@ -481,14 +507,50 @@ final class PetCanvasView: NSView {
 
     private func cachedAsset(for url: URL) -> AVURLAsset {
         if let existing = assetCache[url] {
+            if let idx = assetCacheOrder.firstIndex(of: url) {
+                assetCacheOrder.remove(at: idx)
+            }
+            assetCacheOrder.append(url)
             return existing
         }
         let asset = AVURLAsset(url: url, options: [AVURLAssetPreferPreciseDurationAndTimingKey: false])
         assetCache[url] = asset
+        assetCacheOrder.append(url)
+        trimAssetCacheIfNeeded(protecting: url)
         return asset
     }
 
+    private func trimAssetCacheIfNeeded(protecting protectedURL: URL) {
+        guard assetCache.count > Self.maxCachedAssets else { return }
+        let protected: Set<URL> = Set([protectedURL, activeDeck.url, standbyDeck.url].compactMap { $0 })
+        var idx = 0
+        while assetCache.count > Self.maxCachedAssets && idx < assetCacheOrder.count {
+            let candidate = assetCacheOrder[idx]
+            if protected.contains(candidate) {
+                idx += 1
+                continue
+            }
+            assetCacheOrder.remove(at: idx)
+            assetCache.removeValue(forKey: candidate)
+        }
+    }
+
+    private func handleDeckPlaybackFailure(deck: VideoDeck, failedURL: URL, clipName: String, error: Error?) {
+        NSLog("[PawMate] VideoDeck playback failed for '\(clipName)' (\(failedURL.lastPathComponent)): \(error?.localizedDescription ?? "unknown")")
+        assetCache.removeValue(forKey: failedURL)
+        assetCacheOrder.removeAll { $0 == failedURL }
+        let wasTarget = (targetVideoURL == failedURL)
+        deck.teardown()
+        if wasTarget && !isShutDown {
+            targetVideoURL = nil
+            activeVideoClipName = nil
+            let img = SpriteStore.shared.cgImage(for: currentPose, packID: currentPackID)
+            transitionToSprite(cgImage: img, poseChanged: true, softPoseSwap: false, fadeDuration: 0.08)
+        }
+    }
+
     private func transitionToVideo(url: URL, clipName: String, loop: Bool, fadeDuration: CFTimeInterval) {
+        guard !isShutDown else { return }
         // Already playing or loading this exact clip?
         if targetVideoURL == url && targetVideoLoops == loop {
             if !showingSprite, activeDeck.url == url, let p = activeDeck.player, loop && p.rate == 0 {
@@ -509,16 +571,38 @@ final class PetCanvasView: NSView {
 
         let asset = cachedAsset(for: url)
         let item = AVPlayerItem(asset: asset)
-        let player = AVQueuePlayer(playerItem: item)
-        player.isMuted = true
-        player.automaticallyWaitsToMinimizeStalling = false
-
+        let player: AVQueuePlayer
         if loop {
+            // Canonical AVPlayerLooper setup: start with an empty AVQueuePlayer so looper owns
+            // item enqueueing cleanly without removing/re-inserting item 1.
+            player = AVQueuePlayer()
+            player.isMuted = true
+            player.automaticallyWaitsToMinimizeStalling = false
             player.actionAtItemEnd = .none
-            incoming.looper = AVPlayerLooper(player: player, templateItem: item)
+            let looper = AVPlayerLooper(player: player, templateItem: item)
+            incoming.looper = looper
+            incoming.looperStatusObserver = looper.observe(\.status, options: [.new]) { [weak self, weak incoming] observedLooper, _ in
+                guard observedLooper.status == .failed else { return }
+                let err = observedLooper.error
+                DispatchQueue.main.async {
+                    guard let self, let incoming, incoming.looper === observedLooper else { return }
+                    self.handleDeckPlaybackFailure(deck: incoming, failedURL: url, clipName: clipName, error: err)
+                }
+            }
         } else {
+            player = AVQueuePlayer(playerItem: item)
+            player.isMuted = true
+            player.automaticallyWaitsToMinimizeStalling = false
             player.actionAtItemEnd = .pause
             incoming.looper = nil
+            incoming.itemStatusObserver = item.observe(\.status, options: [.new]) { [weak self, weak incoming] observedItem, _ in
+                guard observedItem.status == .failed else { return }
+                let err = observedItem.error
+                DispatchQueue.main.async {
+                    guard let self, let incoming, incoming.player?.currentItem === observedItem else { return }
+                    self.handleDeckPlaybackFailure(deck: incoming, failedURL: url, clipName: clipName, error: err)
+                }
+            }
         }
 
         incoming.player = player
@@ -545,9 +629,11 @@ final class PetCanvasView: NSView {
 
         // Observe when the GPU compositor actually has frame 0 decoded (ZERO blank-frame flash!)
         var committed = false
-        let commitOnce = { [weak self] in
-            guard let self, !committed, self.transitionGeneration == gen else { return }
+        let commitOnce = { [weak self, weak incoming] in
+            guard let self, !self.isShutDown, let incoming, !committed, self.transitionGeneration == gen else { return }
             committed = true
+            incoming.readyTimeoutWorkItem?.cancel()
+            incoming.readyTimeoutWorkItem = nil
             incoming.readyObserver?.invalidate()
             incoming.readyObserver = nil
             self.commitDeckSwap(incoming: incoming, generation: gen, fadeDuration: fadeDuration)
@@ -561,10 +647,12 @@ final class PetCanvasView: NSView {
                     DispatchQueue.main.async { commitOnce() }
                 }
             }
-            // Safety ceiling (1.2s) so heavy cold-decoded 60fps alpha clips never flash blank while still avoiding stalls
-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.20) {
+            // Safety ceiling (1.2s) cancelled immediately on commit or teardown so dead decks never outlive teardown
+            let timeoutWork = DispatchWorkItem {
                 commitOnce()
             }
+            incoming.readyTimeoutWorkItem = timeoutWork
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.20, execute: timeoutWork)
         }
     }
 
@@ -608,9 +696,9 @@ final class PetCanvasView: NSView {
             fadeOut.isRemovedOnCompletion = false
 
             CATransaction.begin()
-            CATransaction.setCompletionBlock { [weak self] in
-                guard let self, self.transitionGeneration == gen else { return }
-                outgoing.teardown()
+            CATransaction.setCompletionBlock { [weak self, weak outgoing] in
+                guard let self, !self.isShutDown, self.transitionGeneration == gen else { return }
+                outgoing?.teardown()
             }
             outgoing.layer.add(fadeOut, forKey: "deckFadeOut")
             CATransaction.commit()
@@ -638,6 +726,7 @@ final class PetCanvasView: NSView {
     }
 
     private func transitionToSprite(cgImage: CGImage?, poseChanged: Bool, softPoseSwap: Bool, fadeDuration: CFTimeInterval) {
+        guard !isShutDown else { return }
         if showingSprite && targetVideoURL == nil {
             if poseChanged || spriteLayer.contents == nil {
                 if poseChanged && softPoseSwap && spriteLayer.contents != nil {
@@ -692,9 +781,9 @@ final class PetCanvasView: NSView {
             fadeOut.isRemovedOnCompletion = false
 
             CATransaction.begin()
-            CATransaction.setCompletionBlock { [weak self] in
-                guard let self, self.transitionGeneration == gen else { return }
-                outgoing.teardown()
+            CATransaction.setCompletionBlock { [weak self, weak outgoing] in
+                guard let self, !self.isShutDown, self.transitionGeneration == gen else { return }
+                outgoing?.teardown()
             }
             outgoing.layer.add(fadeOut, forKey: "deckFadeOut")
             CATransaction.commit()
@@ -715,6 +804,7 @@ final class PetCanvasView: NSView {
         anchorTop: Bool = false,
         shadowAlpha: Float = 1.0
     ) {
+        guard !isShutDown else { return }
         let resolvedVideoURL: URL? = videoClipName.flatMap { ClipStore.shared.url(named: $0, packID: packID) }
 
         CATransaction.begin()
