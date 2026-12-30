@@ -99,9 +99,9 @@ final class AppUpdater: NSObject {
         let coreAsset: String
         let coreSize: Int64
         let coreSha256: String
-        let guestCoreAsset: String
-        let guestCoreSize: Int64
-        let guestCoreSha256: String
+        let guestCoreAsset: String?
+        let guestCoreSize: Int64?
+        let guestCoreSha256: String?
         let resourcePrefixInRepo: String
         let files: [DeltaFileEntry]
     }
@@ -698,8 +698,9 @@ final class AppUpdater: NSObject {
             let manifest = try JSONDecoder().decode(DeltaManifest.self, from: manifestData)
             guard manifest.schemaVersion == 1, !manifest.files.isEmpty else { return nil }
 
-            let expectedCoreSha = isGuestOnlyMode ? manifest.guestCoreSha256 : manifest.coreSha256
-            let actualCoreSize = coreAsset.size > 0 ? coreAsset.size : (isGuestOnlyMode ? manifest.guestCoreSize : manifest.coreSize)
+            let expectedCoreSha = isGuestOnlyMode ? (manifest.guestCoreSha256 ?? "") : manifest.coreSha256
+            guard !expectedCoreSha.isEmpty else { return nil }
+            let actualCoreSize = coreAsset.size > 0 ? coreAsset.size : (isGuestOnlyMode ? (manifest.guestCoreSize ?? 0) : manifest.coreSize)
             let resolvedCoreAsset = GitHubAsset(
                 name: coreAsset.name,
                 browserDownloadURL: coreAsset.browserDownloadURL,

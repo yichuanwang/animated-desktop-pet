@@ -10,30 +10,21 @@ REPO="${PAWMATE_GITHUB_REPO:-yichuanwang/animated-desktop-pet}"
 
 RELEASE_DIR="$PROJECT_DIR/Build/Release"
 APP_BUNDLE="$PROJECT_DIR/Build/PawMate.app"
-GUEST_BUNDLE="$PROJECT_DIR/Build/PawMateGuest.app"
 STAGE_DIR="$RELEASE_DIR/dmg-staging"
 DMG_NAME="PawMate-${TAG}-macOS-universal.dmg"
 ZIP_NAME="PawMate-${TAG}-macOS-universal.zip"
-GUEST_DMG_NAME="PawMateGuest-${TAG}-macOS-universal.dmg"
-GUEST_ZIP_NAME="PawMateGuest-${TAG}-macOS-universal.zip"
 CORE_ZIP_NAME="delta-core-PawMate-${TAG}-macOS-universal.zip"
-GUEST_CORE_ZIP_NAME="delta-core-PawMateGuest-${TAG}-macOS-universal.zip"
 DELTA_MANIFEST_NAME="delta-manifest-${TAG}.json"
 DMG_PATH="$RELEASE_DIR/$DMG_NAME"
 ZIP_PATH="$RELEASE_DIR/$ZIP_NAME"
-GUEST_DMG_PATH="$RELEASE_DIR/$GUEST_DMG_NAME"
-GUEST_ZIP_PATH="$RELEASE_DIR/$GUEST_ZIP_NAME"
 CORE_ZIP_PATH="$RELEASE_DIR/$CORE_ZIP_NAME"
-GUEST_CORE_ZIP_PATH="$RELEASE_DIR/$GUEST_CORE_ZIP_NAME"
 DELTA_MANIFEST_PATH="$RELEASE_DIR/$DELTA_MANIFEST_NAME"
 
 "$SCRIPT_DIR/build_app.sh" --universal --version "$CLEAN_VERSION"
-"$SCRIPT_DIR/build_app.sh" --universal --guest-only --version "$CLEAN_VERSION"
 
 echo "==> Verifying universal binary and signature..."
 lipo -info "$APP_BUNDLE/Contents/MacOS/PawMate"
 codesign --verify --deep --strict "$APP_BUNDLE"
-codesign --verify --deep --strict "$GUEST_BUNDLE"
 
 echo "==> Auditing binary for SwiftPM Bundle.module / hardcoded build paths..."
 if strings "$APP_BUNDLE/Contents/MacOS/PawMate" | grep -E "PawMate_PawMate\.bundle|ZhumiPet_ZhumiPet\.bundle|could not load resource bundle|$PROJECT_DIR" >/dev/null; then
@@ -89,40 +80,20 @@ hdiutil create \
   "$DMG_PATH" >/dev/null
 rm -rf "$STAGE_DIR"
 
-echo "==> Creating $GUEST_ZIP_NAME..."
-ditto -c -k --sequesterRsrc --keepParent "$GUEST_BUNDLE" "$GUEST_ZIP_PATH"
-
-echo "==> Creating $GUEST_DMG_NAME..."
-mkdir -p "$STAGE_DIR"
-cp -R "$GUEST_BUNDLE" "$STAGE_DIR/PawMateGuest.app"
-ln -s /Applications "$STAGE_DIR/Applications"
-hdiutil create \
-  -volname "PawMateGuest ${TAG}" \
-  -srcfolder "$STAGE_DIR" \
-  -ov \
-  -format UDZO \
-  -imagekey zlib-level=9 \
-  "$GUEST_DMG_PATH" >/dev/null
-rm -rf "$STAGE_DIR"
-
-echo "==> Creating lightweight delta core archives (~2 MB each)..."
+echo "==> Creating lightweight delta core archive (~2 MB)..."
 CORE_STAGE="$RELEASE_DIR/core-staging"
 rm -rf "$CORE_STAGE"
 mkdir -p "$CORE_STAGE"
 cp -R "$APP_BUNDLE" "$CORE_STAGE/PawMate.app"
 rm -rf "$CORE_STAGE/PawMate.app/Contents/Resources/Pets"
 ditto -c -k --sequesterRsrc --keepParent "$CORE_STAGE/PawMate.app" "$CORE_ZIP_PATH"
-
-cp -R "$GUEST_BUNDLE" "$CORE_STAGE/PawMateGuest.app"
-rm -rf "$CORE_STAGE/PawMateGuest.app/Contents/Resources/Pets"
-ditto -c -k --sequesterRsrc --keepParent "$CORE_STAGE/PawMateGuest.app" "$GUEST_CORE_ZIP_PATH"
 rm -rf "$CORE_STAGE"
 
 echo "==> Generating $DELTA_MANIFEST_NAME..."
-python3 - "$APP_BUNDLE/Contents/Resources" "$CORE_ZIP_PATH" "$GUEST_CORE_ZIP_PATH" "$DELTA_MANIFEST_PATH" "$CLEAN_VERSION" "$TAG" "$REPO" "$CORE_ZIP_NAME" "$GUEST_CORE_ZIP_NAME" <<'PY'
+python3 - "$APP_BUNDLE/Contents/Resources" "$CORE_ZIP_PATH" "$DELTA_MANIFEST_PATH" "$CLEAN_VERSION" "$TAG" "$REPO" "$CORE_ZIP_NAME" <<'PY'
 import hashlib, json, os, sys
 
-res_root, core_zip, guest_core_zip, out_path, version, tag, repo, core_name, guest_core_name = sys.argv[1:10]
+res_root, core_zip, out_path, version, tag, repo, core_name = sys.argv[1:8]
 pets_root = os.path.join(res_root, "Pets")
 
 def sha256_file(path):
@@ -155,9 +126,10 @@ manifest = {
     "coreAsset": core_name,
     "coreSize": os.path.getsize(core_zip),
     "coreSha256": sha256_file(core_zip),
-    "guestCoreAsset": guest_core_name,
-    "guestCoreSize": os.path.getsize(guest_core_zip),
-    "guestCoreSha256": sha256_file(guest_core_zip),
+    # Retained as empty placeholders so existing v1.6.1-v1.6.7 clients can still decode schemaVersion=1.
+    "guestCoreAsset": "",
+    "guestCoreSize": 0,
+    "guestCoreSha256": "",
     "resourcePrefixInRepo": "Sources/PawMate/Resources/",
     "files": entries,
 }
@@ -181,10 +153,7 @@ echo "==> Generating SHA256SUMS.txt..."
 (cd "$RELEASE_DIR" && shasum -a 256 \
   "$DMG_NAME" \
   "$ZIP_NAME" \
-  "$GUEST_DMG_NAME" \
-  "$GUEST_ZIP_NAME" \
   "$CORE_ZIP_NAME" \
-  "$GUEST_CORE_ZIP_NAME" \
   "$DELTA_MANIFEST_NAME" \
   > SHA256SUMS.txt)
 

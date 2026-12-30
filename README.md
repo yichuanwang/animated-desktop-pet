@@ -30,10 +30,7 @@
 
 ## 📦 下载与安装
 
-前往 [**Releases**](https://github.com/yichuanwang/animated-desktop-pet/releases/latest) 下载（同时支持 Apple Silicon 与 Intel Mac，需 macOS 14.0+）：
-
-- **完整版 `PawMate.dmg`**（自己用）：拖进 `Applications` 打开即可。
-- **串门版 `PawMateGuest.dmg`**（发给朋友）：不在朋友电脑上常驻宠物，只用来接待你的宠物上门做客。
+前往 [**Releases**](https://github.com/yichuanwang/animated-desktop-pet/releases/latest) 下载 `PawMate.dmg`（同时支持 Apple Silicon 与 Intel Mac，需 macOS 14.0+），拖进 `Applications` 打开即可。
 
 > 首次打开如提示「无法验证开发者」，右键应用选择 **「打开」**，或在终端执行：`xattr -dr com.apple.quarantine /Applications/PawMate.app`
 
@@ -48,7 +45,7 @@
 
 ## 🏠 和朋友串门
 
-1. 双方都打开 `PawMate`（或朋友打开 `PawMateGuest`）。
+1. 双方都打开 `PawMate`。
 2. **同一 Wi-Fi**：顶部菜单 → **去串门**，会自动发现附近好友，点一下即可送宠物走出屏幕去对方电脑做客。
 3. **跨网络（Tailscale）**：让对方点击菜单里的 **复制串门地址**，你在 **去串门 → 添加朋友地址** 粘贴对方 Tailscale IP 即可。
 4. 对方摸头或喂零食时，你的电脑会收到实时提示；即使对方没装你自制的宠物包也会自动同步。
