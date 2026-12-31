@@ -98,6 +98,21 @@
       "keyEquivalent": "k",
       "fallbackPose": "idle",
       "requiresClip": true
+    },
+    {
+      "id": "kpop_dance",
+      "title": "跳 K-pop",
+      "clip": "kpop_dance",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [8, 8],
+      "weight": 0.11,
+      "activeWeight": 0.16,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 95,
+      "fallbackPose": "idle",
+      "requiresClip": true
     }
   ],
   "capabilities": {
@@ -188,6 +203,7 @@
       "ipad_to_idle": 1.271,
       "idle_to_pighat": 1.271,
       "pighat_to_idle": 1.271,
+      "kpop_dance": 1.271,
       "ipad": 1.24,
       "eat_fish": 1.159,
       "wall_climb": 1.18,
@@ -210,6 +226,7 @@
       "ipad_to_idle": -0.085,
       "idle_to_pighat": -0.085,
       "pighat_to_idle": -0.085,
+      "kpop_dance": -0.085,
       "eat_fish": -0.073,
       "wall_climb_to_fall": 0.025
     },

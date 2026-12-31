@@ -194,6 +194,78 @@
         0.0,
         1.0
       ]
+    },
+    {
+      "id": "kpop_dance",
+      "title": "跳 K-pop",
+      "clip": "kpop_dance",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.11,
+      "activeWeight": 0.16,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 95,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "belly_rub",
+      "title": "翻肚皮",
+      "clip": "belly_rub",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.14,
+      "activeWeight": 0.18,
+      "allowOnWindow": false,
+      "allowLateNight": true,
+      "energyDrainSeconds": 120,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "shake_toy",
+      "title": "咬玩具甩头",
+      "clip": "shake_toy",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.13,
+      "activeWeight": 0.18,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 90,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "sneeze_shake",
+      "title": "喷嚏抖毛",
+      "clip": "sneeze_shake",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.10,
+      "activeWeight": 0.12,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 115,
+      "fallbackPose": "idle",
+      "requiresClip": true
     }
   ]
 }

@@ -191,6 +191,96 @@
       "requiresClip": true,
       "playVoice": true,
       "voiceBubble": "嗷呜~"
+    },
+    {
+      "id": "play_tennis",
+      "title": "玩网球",
+      "clip": "play_tennis",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.14,
+      "activeWeight": 0.20,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 85,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "dig_floor",
+      "title": "疯狂刨地",
+      "clip": "dig_floor",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.12,
+      "activeWeight": 0.18,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 90,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "kpop_dance",
+      "title": "跳 K-pop",
+      "clip": "kpop_dance",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.11,
+      "activeWeight": 0.16,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 90,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "play_dead",
+      "title": "装死",
+      "clip": "play_dead",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.09,
+      "activeWeight": 0.12,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 115,
+      "fallbackPose": "idle",
+      "requiresClip": true
+    },
+    {
+      "id": "chase_tail",
+      "title": "追尾巴",
+      "clip": "chase_tail",
+      "hub": "seated",
+      "loop": false,
+      "durationRange": [
+        8,
+        8
+      ],
+      "weight": 0.11,
+      "activeWeight": 0.17,
+      "allowOnWindow": false,
+      "allowLateNight": false,
+      "energyDrainSeconds": 80,
+      "fallbackPose": "idle",
+      "requiresClip": true
     }
   ]
 }

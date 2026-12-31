@@ -5,8 +5,8 @@ import Foundation
 // MARK: - Standard Pet Pack Specification (v2)
 //
 // Any animal or character can be added with ZERO Swift code changes by creating a folder:
-//   ~/Library/Application Support/PawMate/Pets/<pack-id>/   (user drop-in, highest priority)
-//   or Sources/PawMate/Resources/Pets/<pack-id>/            (bundled)
+//   Sources/PawMate/Resources/Pets/<pack-id>/            (official bundled packs, authoritative for built-in IDs)
+//   or ~/Library/Application Support/PawMate/Pets/<pack-id>/ (custom user drop-in packs)
 // containing:
 //   - manifest.json  (metadata, UI labels, capabilities, behavior weights, rendering curves)
 //   - Clips/         (optional transparent HEVC-with-Alpha `.mov` clips + `<from>_to_<to>.mov` bridges)
@@ -1051,12 +1051,10 @@ final class PetPackStore {
         var discoveredVisitorCache: [String: PetPack] = [:]
         fingerprintCache.removeAll()
 
-        var searchRoots: [(url: URL, isUser: Bool)] = [
-            (userPetsDirectory, true),
-            (legacyUserPetsDirectory, true)
-        ]
+        var searchRoots: [(url: URL, isUser: Bool)] = []
 
-        // 1. Standard standalone macOS .app bundle: Contents/Resources/Pets (safe on every Mac, zero SwiftPM Bundle.module!)
+        // 1. Official bundled packs inside PawMate.app (authoritative so stale user drop-ins of
+        //    pre-bundled IDs like `bagel`/`songshu` NEVER silently shadow app updates!)
         if let appPets = Bundle.main.resourceURL?.appendingPathComponent("Pets", isDirectory: true),
            fm.fileExists(atPath: appPets.path) {
             searchRoots.append((appPets, false))
@@ -1072,6 +1070,10 @@ final class PetPackStore {
             }
         }
 
+        // 3. Custom user drop-in pet packs (new pack IDs not already bundled in the app)
+        searchRoots.append((userPetsDirectory, true))
+        searchRoots.append((legacyUserPetsDirectory, true))
+
         for (root, isUser) in searchRoots {
             guard let entries = try? fm.contentsOfDirectory(
                 at: root,
@@ -1082,7 +1084,7 @@ final class PetPackStore {
             for dirURL in entries {
                 let isDir = (try? dirURL.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
                 guard isDir, let loaded = Self.loadPackDirectory(at: dirURL, isUser: isUser, isVisitorCache: false) else { continue }
-                // Highest-priority root wins (user pack overrides bundled pack with same id).
+                // Highest-priority root wins (bundled official pack wins over stale user copy of same built-in ID).
                 guard discovered[loaded.id] == nil else { continue }
                 discovered[loaded.id] = loaded
             }

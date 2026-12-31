@@ -6,12 +6,14 @@ enum PetSizePreset: String, CaseIterable {
     case small = "小巧 (135pt)"
     case medium = "标准 (175pt)"
     case large = "大团子 (225pt)"
+    case giant = "巨人版 (540pt)"
 
     var displayTitle: String {
         switch self {
         case .small: return "小巧"
         case .medium: return "标准"
         case .large: return "大团子"
+        case .giant: return "巨人版"
         }
     }
 
@@ -20,6 +22,7 @@ enum PetSizePreset: String, CaseIterable {
         case .small: return 135
         case .medium: return 175
         case .large: return 225
+        case .giant: return 540
         }
     }
 }
@@ -652,6 +655,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         switch state {
         case .drag, .fall, .wallClimb, .jumpUpTakeoff, .jumpUpAir, .jumpDownTakeoff, .stepElevation:
             return true
+        case .transition(let clipName, _, _, _, _, _, _):
+            return clipName == "wall_climb_to_fall"
         default:
             return false
         }
@@ -2224,9 +2229,10 @@ final class PetEngine: NSObject, PetInteractionDelegate {
     /// - Tiny micro-adjustments (`< 12pt`, e.g. subtle Dock resize): eases smoothly in place.
     private func trackLiveFloorHeight(dt: TimeInterval) {
         guard !isBusyAirborne else { return }
-        if let surf = attachedSurface, surf.kind != .screenFloor { return }
+        guard let surf = attachedSurface, surf.kind == .screenFloor else { return }
         if case .leavingEdge = state { return }
         if case .arrivingEdge = state { return }
+        if case .landing = state { return }
 
         let screen = activeScreen
         let targetY = SurfaceTracker.floorY(for: screen)
@@ -2473,7 +2479,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
              ClipSlot.land.rawValue, ClipSlot.landSoft.rawValue, ClipSlot.landHigh.rawValue, ClipSlot.landDive.rawValue,
              ClipSlot.petted.rawValue,
              ClipSlot.stepUp.rawValue, ClipSlot.stepDown.rawValue,
-             "sniff_greet", "paw_boop", "head_bunt", "cautious_watch":
+             "sniff_greet", "paw_boop", "head_bunt", "cautious_watch",
+             "kpop_dance", "play_tennis", "dig_floor", "play_dead", "chase_tail",
+             "belly_rub", "shake_toy", "sneeze_shake":
             return true
         default:
             return key == currentPack.manifest.treat.clip
@@ -2708,12 +2716,11 @@ final class PetEngine: NSObject, PetInteractionDelegate {
         let treatClip = currentPack.manifest.treat.clip
         if fromLanding && toKey == ClipSlot.idle.rawValue {
             nextCrossfadeDuration = 0.05
-        } else if (fromKey == ClipSlot.idle.rawValue && toKey == ClipSlot.petted.rawValue)
-                    || (fromKey == ClipSlot.petted.rawValue && toKey == ClipSlot.idle.rawValue)
-                    || (fromKey == treatClip && toKey == ClipSlot.idle.rawValue) {
-            nextCrossfadeDuration = 0.05
         } else if toKey == treatClip {
             nextCrossfadeDuration = 0.14
+        } else if (fromKey == ClipSlot.idle.rawValue && isClipPixelLockedToIdle(toKey))
+                    || (isClipPixelLockedToIdle(fromKey) && toKey == ClipSlot.idle.rawValue) {
+            nextCrossfadeDuration = 0.05
         } else if toKey == ClipSlot.ipad.rawValue || fromKey == ClipSlot.ipad.rawValue || toKey == "pighat" || fromKey == "pighat" {
             nextCrossfadeDuration = 0.26
         } else {
@@ -3706,12 +3713,12 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                     facingRight = f
                 }
                 let nextKey = nextState.clipKey
-                let startsPixelLockedFromIdle = (arrivedKey == ClipSlot.idle.rawValue && (
+                let isSoftTreatEntry = (arrivedKey == ClipSlot.idle.rawValue && nextKey == currentPack.manifest.treat.clip)
+                let startsPixelLockedFromIdle = (arrivedKey == ClipSlot.idle.rawValue && !isSoftTreatEntry && (
                     nextKey == ClipSlot.jumpUp.rawValue
                     || nextKey == ClipSlot.jumpDown.rawValue
-                    || nextKey == ClipSlot.petted.rawValue
+                    || isClipPixelLockedToIdle(nextKey)
                 ))
-                let isSoftTreatEntry = (arrivedKey == ClipSlot.idle.rawValue && nextKey == currentPack.manifest.treat.clip)
                 let isDirectShift = !startsPixelLockedFromIdle && !isSoftTreatEntry && (arrivedKey != nextKey && nextKey != nil)
                 nextCrossfadeDuration = isSoftTreatEntry ? 0.14 : (isDirectShift ? 0.24 : 0.05)
                 state = nextState
@@ -4177,7 +4184,8 @@ final class PetEngine: NSObject, PetInteractionDelegate {
             if hasHighJumpOff {
                 let jumpTriggerHeight = min(380.0 * sizeScale, vf.height * 0.45)
                 let jumpWindowY = floorY + jumpTriggerHeight
-                let forceJumpY = floorY + max(145.0 * sizeScale, jumpTriggerHeight - 48.0 * sizeScale)
+                let minForceHeight = min(145.0 * sizeScale, jumpTriggerHeight * 0.80)
+                let forceJumpY = floorY + max(minForceHeight, jumpTriggerHeight - 48.0 * sizeScale)
                 let readyAfterCatch = climbElapsed >= 0.16
                 let shouldJump = readyAfterCatch && (
                     footCenter.y <= forceJumpY
@@ -4622,6 +4630,9 @@ final class PetEngine: NSObject, PetInteractionDelegate {
                 aw *= 0.30
             } else if lastAutonomousActivity == .slept || lastAutonomousActivity == .patrolled {
                 aw *= 1.35
+            }
+            if isVisitor && action.id == "kpop_dance" {
+                aw *= 1.65
             }
             scoredActions.append((action, aw))
         }

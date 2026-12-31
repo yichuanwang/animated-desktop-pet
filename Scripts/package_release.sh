@@ -3,7 +3,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="${1:-1.6.7}"
+VERSION="${1:-1.6.8}"
 TAG="v${VERSION#v}"
 CLEAN_VERSION="${VERSION#v}"
 REPO="${PAWMATE_GITHUB_REPO:-yichuanwang/animated-desktop-pet}"
@@ -43,12 +43,17 @@ SMOKE_LOG="$SMOKE_DIR/smoke.log"
   cd /tmp
   HOME="$SMOKE_HOME" "$SMOKE_DIR/PawMate.app/Contents/MacOS/PawMate" >"$SMOKE_LOG" 2>&1 &
   SMOKE_PID=$!
-  sleep 2
-  if ! kill -0 "$SMOKE_PID" 2>/dev/null; then
-    echo "ERROR: Standalone PawMate.app exited/crashed prematurely during smoke test!" >&2
-    cat "$SMOKE_LOG" >&2
-    exit 1
-  fi
+  for _ in {1..20}; do
+    if ! kill -0 "$SMOKE_PID" 2>/dev/null; then
+      echo "ERROR: Standalone PawMate.app exited/crashed prematurely during smoke test!" >&2
+      cat "$SMOKE_LOG" >&2
+      exit 1
+    fi
+    if grep -q "PetPackStore discovered" "$SMOKE_LOG" && grep -q "ClipStore discovered" "$SMOKE_LOG"; then
+      break
+    fi
+    sleep 0.5
+  done
   kill "$SMOKE_PID" 2>/dev/null || true
   wait "$SMOKE_PID" 2>/dev/null || true
 )

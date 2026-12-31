@@ -144,14 +144,35 @@ final class SocialChoreographer {
             let round2Start = max(0.8, max(dR1, dV1Est + 0.04) - trimLead)
             self.scheduleAfter(round2Start, gen: gen) { [weak self, weak resident, weak visitor] in
                 guard let self, self.beatGeneration == gen, let resident, let visitor else { return }
-                let visClip2 = visitor.resolveFirstAvailableClip(self.arrivalFollowUpPreference(actor: visitor, partner: resident)) ?? ClipSlot.idle.rawValue
-                let resClip2 = resident.resolveFirstAvailableClip(self.arrivalFollowUpPreference(actor: resident, partner: visitor)) ?? ClipSlot.idle.rawValue
-                let dV2 = visitor.performSocialClip([visClip2], faceX: resident.currentFootCenter.x, holdIdleAfter: 3.5, loopDuration: 4.4)
-                let dR2Est = self.estimatedSocialClipDuration(clip: resClip2, on: resident, loopDuration: 4.4)
-                self.scheduleAfter(0.24, gen: gen) {
-                    resident.performSocialClip([resClip2], faceX: visitor.currentFootCenter.x, holdIdleAfter: 3.5, loopDuration: 4.4)
+                let bothCanKpop = resident.hasClip(named: "kpop_dance") && visitor.hasClip(named: "kpop_dance")
+                var visClip2: String
+                var resClip2: String
+                if bothCanKpop && Double.random(in: 0...1) < 0.24 {
+                    // Synchronized dual-pet K-pop idol welcome stage!
+                    visClip2 = "kpop_dance"
+                    resClip2 = "kpop_dance"
+                } else {
+                    visClip2 = visitor.resolveFirstAvailableClip(self.arrivalFollowUpPreference(actor: visitor, partner: resident)) ?? ClipSlot.idle.rawValue
+                    resClip2 = resident.resolveFirstAvailableClip(self.arrivalFollowUpPreference(actor: resident, partner: visitor)) ?? ClipSlot.idle.rawValue
                 }
-                let doneAfter = max(dV2, dR2Est + 0.24) + 0.35
+                var visLoopDur: TimeInterval = 4.4
+                var resLoopDur: TimeInterval = 4.4
+                if visClip2 == "kpop_dance" && resClip2 != "kpop_dance" && resident.currentSpecies == .dog && resident.hasClip(named: "pant_wag") {
+                    resClip2 = "pant_wag"
+                    let kDur = self.estimatedSocialClipDuration(clip: visClip2, on: visitor, loopDuration: 4.4)
+                    resLoopDur = max(4.4, kDur - 0.35)
+                } else if resClip2 == "kpop_dance" && visClip2 != "kpop_dance" && visitor.currentSpecies == .dog && visitor.hasClip(named: "pant_wag") {
+                    visClip2 = "pant_wag"
+                    let kDur = self.estimatedSocialClipDuration(clip: resClip2, on: resident, loopDuration: 4.4)
+                    visLoopDur = max(4.4, kDur + 0.10)
+                }
+                let syncStagger: TimeInterval = (visClip2 == "kpop_dance" && resClip2 == "kpop_dance") ? 0.06 : 0.24
+                let dV2 = visitor.performSocialClip([visClip2], faceX: resident.currentFootCenter.x, holdIdleAfter: 3.5, loopDuration: visLoopDur)
+                let dR2Est = self.estimatedSocialClipDuration(clip: resClip2, on: resident, loopDuration: resLoopDur)
+                self.scheduleAfter(syncStagger, gen: gen) {
+                    resident.performSocialClip([resClip2], faceX: visitor.currentFootCenter.x, holdIdleAfter: 3.5, loopDuration: resLoopDur)
+                }
+                let doneAfter = max(dV2, dR2Est + syncStagger) + 0.35
                 self.scheduleAfter(doneAfter, gen: gen) {
                     self.finishBeat(nextCooldown: TimeInterval.random(in: 6.5...10.0))
                 }
@@ -507,13 +528,21 @@ final class SocialChoreographer {
             guard let self, self.beatGeneration == gen,
                   let resident, let visitor, let first, let second else { return }
 
-            // Round 1: First initiates, second reacts 0.24s later — if first chose a long `army_crawl`, keep second
-            // actively wagging (`pant_wag`) watching instead of finishing early and sitting frozen!
-            let d1 = first.performSocialClip([r1FirstClip], faceX: second.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: 3.8)
-            let secondClipActual = (r1FirstClip == "army_crawl" && second.currentSpecies == .dog && second.hasClip(named: "pant_wag"))
+            // Round 1: First initiates, second reacts 0.24s later — if either plays a long showcase clip (`army_crawl` or `kpop_dance`),
+            // keep a dog partner actively wagging (`pant_wag`) watching instead of finishing early and sitting frozen!
+            let firstLongShowcase = (r1FirstClip == "army_crawl" || r1FirstClip == "kpop_dance")
+            let secondIsKpop = (r1SecondClip == "kpop_dance")
+            let firstClipActual = (secondIsKpop && !firstLongShowcase && first.currentSpecies == .dog && first.hasClip(named: "pant_wag"))
+                ? "pant_wag"
+                : r1FirstClip
+            let firstLoopDur: TimeInterval = secondIsKpop
+                ? max(4.2, self.estimatedSocialClipDuration(clip: r1SecondClip, on: second, loopDuration: 3.8) + 0.10)
+                : 3.8
+            let d1 = first.performSocialClip([firstClipActual], faceX: second.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: firstLoopDur)
+            let secondClipActual = (firstLongShowcase && second.currentSpecies == .dog && second.hasClip(named: "pant_wag"))
                 ? "pant_wag"
                 : r1SecondClip
-            let secondLoopDur = (r1FirstClip == "army_crawl") ? max(4.2, d1 - 0.3) : 3.8
+            let secondLoopDur = firstLongShowcase ? max(4.2, d1 - 0.3) : 3.8
             let d2Est = self.estimatedSocialClipDuration(clip: secondClipActual, on: second, loopDuration: secondLoopDur)
             self.scheduleAfter(0.24, gen: gen) {
                 second.performSocialClip([secondClipActual], faceX: first.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: secondLoopDur)
@@ -532,32 +561,58 @@ final class SocialChoreographer {
                     return
                 }
 
-                // Round 2: Species-authentic response
+                // Round 2: Synchronized dual-pet K-pop dance battle OR species-authentic response!
                 let dA: TimeInterval
                 let dBEst: TimeInterval
-                if first.currentSpecies != second.currentSpecies {
+                let bothCanKpop = first.hasClip(named: "kpop_dance") && second.hasClip(named: "kpop_dance")
+                if bothCanKpop && Double.random(in: 0...1) < 0.28 {
+                    NSLog("[PawMate][Social] Dual-pet synchronized K-pop stage! (\(first.currentPackID) + \(second.currentPackID))")
+                    dA = first.performSocialClip(["kpop_dance"], faceX: second.currentFootCenter.x, holdIdleAfter: 3.2)
+                    dBEst = self.estimatedSocialClipDuration(clip: "kpop_dance", on: second, loopDuration: 4.2)
+                    self.scheduleAfter(0.06, gen: gen) {
+                        second.performSocialClip(["kpop_dance"], faceX: first.currentFootCenter.x, holdIdleAfter: 3.2)
+                    }
+                } else if first.currentSpecies != second.currentSpecies {
                     let cat = (first.currentSpecies == .cat) ? first : second
                     let dog = (cat === first) ? second : first
-                    let catPool: [String] = self.isWarmedUp
-                        ? (Bool.random() ? ["head_bunt", "groom", "paw_boop"] : ["groom", "belly", "head_bunt"])
-                        : (Bool.random() ? ["groom", "cautious_watch", "paw_boop"] : ["paw_boop", "groom", "cautious_watch"])
-                    let dogPool: [String] = Bool.random()
-                        ? ["pant_wag", "play_bow", "circle_sniff"]
-                        : ["play_bow", "pant_wag", "sniff_greet"]
+                    let catPool: [String]
+                    if cat.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.24 {
+                        catPool = ["kpop_dance", "head_bunt", "groom"]
+                    } else if self.isWarmedUp {
+                        catPool = Bool.random() ? ["head_bunt", "groom", "paw_boop"] : ["groom", "belly", "head_bunt"]
+                    } else {
+                        catPool = Bool.random() ? ["groom", "cautious_watch", "paw_boop"] : ["paw_boop", "groom", "cautious_watch"]
+                    }
                     let catClip = cat.resolveFirstAvailableClip(catPool) ?? ClipSlot.idle.rawValue
+                    let dogPool: [String]
+                    if catClip == "kpop_dance" {
+                        dogPool = ["pant_wag", "play_bow", "circle_sniff"]
+                    } else {
+                        dogPool = self.stationaryPlayPreference(actor: dog, partner: cat)
+                    }
                     let dogClip = dog.resolveFirstAvailableClip(dogPool) ?? ClipSlot.idle.rawValue
                     dA = cat.performSocialClip([catClip], faceX: dog.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: 4.2)
-                    dBEst = self.estimatedSocialClipDuration(clip: dogClip, on: dog, loopDuration: 4.2)
+                    let dogLoopDur: TimeInterval = (catClip == "kpop_dance") ? max(4.2, dA - 0.35) : 4.2
+                    dBEst = self.estimatedSocialClipDuration(clip: dogClip, on: dog, loopDuration: dogLoopDur)
                     self.scheduleAfter(0.28, gen: gen) {
-                        dog.performSocialClip([dogClip], faceX: cat.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: 4.2)
+                        dog.performSocialClip([dogClip], faceX: cat.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: dogLoopDur)
                     }
                 } else {
-                    let r2BClip = second.resolveFirstAvailableClip(self.stationaryPlayPreference(actor: second, partner: first)) ?? ClipSlot.idle.rawValue
-                    let r2AClip = first.resolveFirstAvailableClip(self.stationaryResponsePreference(actor: first, partner: second)) ?? ClipSlot.idle.rawValue
-                    dA = second.performSocialClip([r2BClip], faceX: first.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: 4.2)
-                    dBEst = self.estimatedSocialClipDuration(clip: r2AClip, on: first, loopDuration: 4.2)
+                    var r2BClip = second.resolveFirstAvailableClip(self.stationaryPlayPreference(actor: second, partner: first)) ?? ClipSlot.idle.rawValue
+                    var r2AClip = first.resolveFirstAvailableClip(self.stationaryResponsePreference(actor: first, partner: second)) ?? ClipSlot.idle.rawValue
+                    var loopB: TimeInterval = 4.2
+                    var loopA: TimeInterval = 4.2
+                    if r2BClip == "kpop_dance" && r2AClip != "kpop_dance" && first.currentSpecies == .dog && first.hasClip(named: "pant_wag") {
+                        r2AClip = "pant_wag"
+                        loopA = max(4.2, self.estimatedSocialClipDuration(clip: r2BClip, on: second, loopDuration: 4.2) - 0.35)
+                    } else if r2AClip == "kpop_dance" && r2BClip != "kpop_dance" && second.currentSpecies == .dog && second.hasClip(named: "pant_wag") {
+                        r2BClip = "pant_wag"
+                        loopB = max(4.2, self.estimatedSocialClipDuration(clip: r2AClip, on: first, loopDuration: 4.2) + 0.10)
+                    }
+                    dA = second.performSocialClip([r2BClip], faceX: first.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: loopB)
+                    dBEst = self.estimatedSocialClipDuration(clip: r2AClip, on: first, loopDuration: loopA)
                     self.scheduleAfter(0.32, gen: gen) {
-                        first.performSocialClip([r2AClip], faceX: second.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: 4.2)
+                        first.performSocialClip([r2AClip], faceX: second.currentFootCenter.x, holdIdleAfter: 3.2, loopDuration: loopA)
                     }
                 }
 
@@ -1011,11 +1066,24 @@ final class SocialChoreographer {
     private func arrivalFollowUpPreference(actor: PetEngine, partner: PetEngine) -> [String] {
         switch actor.currentSpecies {
         case .dog:
+            let roll = Double.random(in: 0...1)
+            if actor.hasClip(named: "kpop_dance") && roll < 0.22 {
+                return ["kpop_dance", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "chase_tail") && roll < 0.34 {
+                return ["chase_tail", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "belly_rub") && roll < 0.36 {
+                return ["belly_rub", "pant_wag", "play_bow"]
+            }
             // Authentic canine play-invitation & friendly excitement (NEVER `shake_paw`!)
             return Bool.random()
                 ? ["play_bow", "pant_wag", "circle_sniff"]
                 : ["pant_wag", "play_bow", "circle_sniff"]
         case .cat:
+            if actor.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.28 {
+                return ["kpop_dance", "paw_boop", "groom"]
+            }
             if partner.currentSpecies == .dog {
                 // Classic cat reaction to an excited dog: boundary-testing bap or aloof displacement grooming!
                 return Bool.random()
@@ -1043,8 +1111,21 @@ final class SocialChoreographer {
     private func postSniffFollowUpPreference(actor: PetEngine, partner: PetEngine) -> [String] {
         switch actor.currentSpecies {
         case .dog:
+            let roll = Double.random(in: 0...1)
+            if actor.hasClip(named: "kpop_dance") && roll < 0.20 {
+                return ["kpop_dance", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "dig_floor") && roll < 0.32 {
+                return ["dig_floor", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "sneeze_shake") && roll < 0.32 {
+                return ["sneeze_shake", "pant_wag", "play_bow"]
+            }
             return Bool.random() ? ["play_bow", "pant_wag"] : ["pant_wag", "play_bow"]
         case .cat:
+            if actor.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.26 {
+                return ["kpop_dance", "head_bunt", "paw_boop"]
+            }
             if isWarmedUp {
                 return Double.random(in: 0...1) < 0.60
                     ? ["head_bunt", "groom", "paw_boop"]
@@ -1059,11 +1140,26 @@ final class SocialChoreographer {
     private func stationaryPlayPreference(actor: PetEngine, partner: PetEngine) -> [String] {
         switch actor.currentSpecies {
         case .dog:
+            let roll = Double.random(in: 0...1)
+            if actor.hasClip(named: "kpop_dance") && roll < 0.20 {
+                return ["kpop_dance", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "play_tennis") && roll < 0.30 {
+                return ["play_tennis", "play_bow", "pant_wag"]
+            }
+            if actor.hasClip(named: "chase_tail") && roll < 0.40 {
+                return ["chase_tail", "dig_floor", "play_bow"]
+            }
+            if actor.hasClip(named: "shake_toy") && roll < 0.32 {
+                return ["shake_toy", "belly_rub", "play_bow"]
+            }
+            if actor.hasClip(named: "belly_rub") && roll < 0.44 {
+                return ["belly_rub", "pant_wag", "play_bow"]
+            }
             if partner.currentSpecies == .dog {
                 // Dog ↔ Dog: play bow, curved calming sniff, cheerful panting, occasional joyful howl (NO shake_paw!)
-                let roll = Double.random(in: 0...1)
-                if roll < 0.48 { return ["play_bow", "circle_sniff", "pant_wag"] }
-                if roll < 0.78 { return ["circle_sniff", "play_bow", "pant_wag"] }
+                if roll < 0.68 { return ["play_bow", "circle_sniff", "pant_wag"] }
+                if roll < 0.86 { return ["circle_sniff", "play_bow", "pant_wag"] }
                 return ["howl", "play_bow", "pant_wag"]
             } else {
                 // Dog trying to befriend Cat: bouncy play bow, curious sniff, eager panting
@@ -1072,6 +1168,9 @@ final class SocialChoreographer {
                     : ["circle_sniff", "play_bow", "pant_wag"]
             }
         case .cat:
+            if actor.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.26 {
+                return ["kpop_dance", "paw_boop", "groom"]
+            }
             if partner.currentSpecies == .dog {
                 if isWarmedUp {
                     let roll = Double.random(in: 0...1)
@@ -1094,6 +1193,9 @@ final class SocialChoreographer {
                 ? ["play_bow", "pant_wag", "circle_sniff"]
                 : ["pant_wag", "circle_sniff", "play_bow"]
         case .cat:
+            if actor.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.22 {
+                return ["kpop_dance", "groom", "paw_boop"]
+            }
             if partner.currentSpecies == .dog {
                 if isWarmedUp {
                     return Double.random(in: 0...1) < 0.50
@@ -1122,11 +1224,24 @@ final class SocialChoreographer {
 
     /// Only place where `shake_paw` is ethologically valid: appealing to the HUMAN owner when the human pets/feeds the other pet!
     private func humanAppealJealousyPreference(for engine: PetEngine) -> [String] {
+        let roll = Double.random(in: 0...1)
+        if engine.hasClip(named: "kpop_dance") && roll < 0.28 {
+            return ["kpop_dance", "pant_wag", "play_bow"]
+        }
+        if engine.hasClip(named: "play_dead") && roll < 0.50 {
+            return ["play_dead", "shake_paw", "pant_wag"]
+        }
+        if engine.hasClip(named: "belly_rub") && roll < 0.52 {
+            return ["belly_rub", "army_crawl", "pant_wag"]
+        }
         if engine.hasClip(named: "army_crawl") {
             return ["army_crawl", "pant_wag", "play_bow"]
         }
         switch engine.currentSpecies {
         case .cat:
+            if engine.hasClip(named: "kpop_dance") && Double.random(in: 0...1) < 0.35 {
+                return ["kpop_dance", "head_bunt", "belly"]
+            }
             return ["head_bunt", "belly", "groom", "petted"]
         case .dog:
             return Bool.random()
